@@ -106,6 +106,10 @@ pub struct Tab {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub private: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
     #[serde(default, skip)]
     pub loading: bool,
     #[serde(default, skip)]
@@ -131,6 +135,8 @@ impl Tab {
             group: None,
             url,
             private: false,
+            pinned: false,
+            muted: false,
             loading: false,
             failed: false,
             can_back: false,
@@ -158,6 +164,7 @@ pub enum TabGroupEdit {
     Rename { name: String },
     Join { id: String },
     Remove,
+    Ungroup,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

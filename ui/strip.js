@@ -8,6 +8,7 @@ const chrome = $('chrome');
 const welcome = $('welcome');
 const menu = $('menu');
 const tabContext = $('tab-context');
+const addressContext = $('address-context');
 const panel = $('panel-overlay');
 const bookmarkMenu = $('bookmark-menu');
 let bookmarkAnchor;
@@ -58,6 +59,10 @@ const icons = {
   plugin: '<rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="m9 10-2 2 2 2m6-4 2 2-2 2m-2.7-3.5-.6 3"/>',
   extension: '<path d="M10 5.5V5a2 2 0 0 1 4 0v.5h3.2a1.8 1.8 0 0 1 1.8 1.8V10h.6a2 2 0 0 1 0 4H19v3.2a1.8 1.8 0 0 1-1.8 1.8H7.3a1.8 1.8 0 0 1-1.8-1.8V14H5a2 2 0 0 1 0-4h.5V7.3a1.8 1.8 0 0 1 1.8-1.8z"/><path d="M10 15.8h4" opacity=".55"/>',
   'external-link': '<path d="M13 5h6v6m0-6-9 9m7-.5V17a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3"/>',
+  pin: '<path d="m13 4 7 7-5 1-3 5-5-5 5-3 1-5ZM6 18l3-3"/>',
+  speaker: '<path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3zM15 9a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/>',
+  muted: '<path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3zM16 10l4 4m0-4-4 4"/>',
+  clipboard: '<rect x="6" y="6" width="12" height="14" rx="2"/><rect x="9" y="4" width="6" height="4" rx="1"/><path d="M9 12h6m-6 4h4"/>',
   startup: '<path d="M12 3.5v7m-4.6-5a7.7 7.7 0 1 0 9.2 0"/>',
   update: '<path d="M19 10a7.2 7.2 0 1 0-.8 7.6M19 4.5V10h-5.5"/><path d="M12 15v-5m-2 2 2-2 2 2"/>',
   check: '<path d="m5.5 12.5 4 4 9-9"/>',
@@ -95,9 +100,12 @@ let sentOverlay = 0;
 let overlayPending = false;
 let viewportRevision = 0;
 let layerQueued = false;
+let layerRevision = 0;
 let layerTimer;
 let glassIntent;
 let contextTabId;
+let tabContextAnchor;
+let addressEdit;
 let syncPending = false;
 let syncAgain = false;
 let fileExportUrl;
@@ -196,7 +204,8 @@ function showState(next) {
     site.replaceChildren(icon(siteSymbol));
   }
   site.classList.toggle('failed', next.failed);
-  site.title = next.failed ? 'Ошибка загрузки' : next.private ? 'Приватная вкладка' : internal ? 'Страница Aurora' : secure ? 'HTTPS' : 'Адрес сайта';
+  site.disabled = !isWindows || internal || !/^https?:\/\//i.test(next.currentUrl);
+  site.title = site.disabled ? (internal ? 'Страница Aurora' : 'Адрес сайта') : 'Разрешения сайта';
 
   $('progress').hidden = !next.loading;
   const reload = $('reload');
@@ -226,6 +235,10 @@ function showState(next) {
     renderBookmarkStrip();
   }
   if (contextTabId && !next.tabs.some(tab => tab.id === contextTabId)) dismissLayer();
+  if (pageChanged) {
+    if (!siteControls().hidden) closeLayer();
+    refreshSiteRequest();
+  }
   if (pageChanged && currentOverlay) setLayer();
   if (pageChanged && currentPanel === 'transfer') refreshPasswordAccounts();
   if (pageChanged && currentPanel === 'plugins') $('plugin-use-site').hidden = !currentPluginHost();
@@ -263,6 +276,7 @@ function renderTabs() {
   const groups = new Set();
   let index = 0;
   let visible = 0;
+  let pinned = 0;
   for (const tab of state.tabs) {
     if (tab.group) {
       const key = (tab.private ? 'private:' : 'group:') + tab.group.id;
@@ -300,10 +314,13 @@ function renderTabs() {
     const hidden = Boolean(tab.group?.collapsed) && !active;
     if (row.hidden !== hidden) row.hidden = hidden;
     if (!row.hidden) visible++;
+    if (tab.pinned) pinned++;
     row.classList.toggle('active', active);
     row.classList.toggle('private', Boolean(tab.private));
+    row.classList.toggle('pinned-tab', Boolean(tab.pinned));
+    row.classList.toggle('muted-tab', Boolean(tab.muted));
     const select = row.firstElementChild;
-    const title = tab.group ? (tab.group.name || 'Группа') + ' · ' + tab.title : tab.title;
+    const title = [tab.pinned ? 'Закреплена' : tab.group?.name, tab.muted ? 'Без звука' : '', tab.title].filter(Boolean).join(' · ');
     if (select.getAttribute('aria-label') !== title) {
       select.title = title;
       select.setAttribute('aria-label', title);
@@ -318,15 +335,18 @@ function renderTabs() {
     if (row.dataset.glyph !== glyphKey) {
       row.dataset.glyph = glyphKey;
       const glyph = tab.private && site === 'internal' ? icon('private') : favicon(tab.url, tab.title, tab);
-      select.replaceChildren(glyph, toText('span', 'tab-title', tab.title));
-    } else if (select.lastElementChild.textContent !== tab.title) {
-      select.lastElementChild.textContent = tab.title;
+      const sound = toText('span', 'tab-muted-glyph', '');
+      sound.append(icon('muted'));
+      select.replaceChildren(glyph, toText('span', 'tab-title', tab.title), sound);
+    } else if (select.children[1].textContent !== tab.title) {
+      select.children[1].textContent = tab.title;
     }
     if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
     index++;
   }
   for (const node of known.values()) node.remove();
-  tabStrip.style.setProperty('--tab-count', visible);
+  tabStrip.style.setProperty('--tab-count', visible - pinned);
+  tabStrip.style.setProperty('--pinned-count', pinned);
   tabStrip.style.setProperty('--group-count', groups.size);
   if (!tabDrag?.moving && !finishTabSettle) revealTab(list.querySelector('.tab.active'));
   if (tabsRendered && liquidGlass.animated() && !tabDrag?.moving) {
@@ -357,14 +377,74 @@ let tabDrag;
 let suppressTabClickUntil = 0;
 let finishTabSettle;
 
-function openTabContext(row, pointerX) {
-  const id = Number(row.dataset.id);
+function contextItem(label, glyph, click, danger = false) {
+  const node = button(label, glyph, danger ? 'context-danger' : '', click);
+  node.setAttribute('role', 'menuitem');
+  node.append(toText('span', '', label));
+  return node;
+}
+
+function openTabContext(row, pointerX, groupMenu = false) {
+  const id = Number(groupMenu ? row.dataset.tabId : row.dataset.id);
   const tab = state.tabs.find(item => item.id === id);
   if (!tab) return;
   closeLayer();
   contextTabId = id;
-  tabContext.querySelector('[data-tab-action="select"]').hidden = id === state.activeTabId;
-  tabContext.querySelector('[data-tab-action="copy"]').hidden = !displayUrl(tab.url);
+  tabContextAnchor = groupMenu ? row : row.querySelector('.tab-select');
+  const items = [];
+  const item = (label, glyph, action, danger) => items.push(contextItem(label, glyph, action, danger));
+  const native = action => () => {
+    dismissLayer();
+    return run('tab_context_action', { id, action });
+  };
+  const groupAction = action => () => {
+    closeLayer();
+    return run('edit_tab_group', { id, edit: { action } });
+  };
+  const editGroup = () => {
+    const anchor = tabContextAnchor;
+    closeLayer();
+    openGroupEditor(tab, anchor);
+  };
+  if (groupMenu && tab.group) {
+    item('Название группы', 'edit', editGroup);
+    item('Новая вкладка в группе', 'plus', native('new_in_group'));
+    item(tab.group.collapsed ? 'Развернуть группу' : 'Свернуть группу', 'down', () => {
+      dismissLayer();
+      run('toggle_tab_group', { id });
+    });
+    items.push(document.createElement('hr'));
+    item('Разгруппировать вкладки', 'group', groupAction('ungroup'));
+    item('Закрыть группу', 'close', native('close_group'), true);
+    tabContext.setAttribute('aria-label', 'Действия с группой вкладок');
+  } else {
+    if (id !== state.activeTabId) item('Перейти к вкладке', 'arrow', () => { closeLayer(); selectTab(id); });
+    item('Обновить', 'reload', native('reload'));
+    item('Дублировать', 'restore', () => {
+      closeLayer();
+      run('add_tab', { url: tab.url, private: Boolean(tab.private) });
+    });
+    if (displayUrl(tab.url)) item('Копировать адрес', 'link', async () => {
+      dismissLayer();
+      try {
+        await navigator.clipboard.writeText(displayUrl(tab.url));
+        toast('Адрес скопирован');
+      } catch {
+        toast('Не удалось скопировать адрес');
+      }
+    });
+    items.push(document.createElement('hr'));
+    item(tab.pinned ? 'Открепить вкладку' : 'Закрепить вкладку', 'pin', native(tab.pinned ? 'unpin' : 'pin'));
+    if (isWindows) item(tab.muted ? 'Включить звук' : 'Выключить звук', tab.muted ? 'speaker' : 'muted', native(tab.muted ? 'unmute' : 'mute'));
+    if (!tab.pinned) item('Группа вкладок…', 'group', editGroup);
+    if (tab.group) item('Убрать из группы', 'minus', groupAction('remove'));
+    items.push(document.createElement('hr'));
+    item('Закрыть вкладку', 'close', () => { closeLayer(); closeTab(id); }, true);
+    if (state.tabs.some(other => other.id !== id && !other.pinned)) item('Закрыть другие вкладки', 'close', native('close_others'));
+    if (state.tabs.slice(state.tabs.indexOf(tab) + 1).some(other => !other.pinned)) item('Закрыть вкладки справа', 'close', native('close_right'));
+    tabContext.setAttribute('aria-label', 'Действия с вкладкой');
+  }
+  tabContext.firstElementChild.replaceChildren(...items);
   tabContext.hidden = false;
   alignPopup(tabContext, pointerX ?? row.getBoundingClientRect().left + 12);
   setLayer();
@@ -372,14 +452,14 @@ function openTabContext(row, pointerX) {
 }
 
 tabList.addEventListener('contextmenu', e => {
-  const row = e.target.closest('.tab');
+  const row = e.target.closest('.tab, .tab-group');
   if (!row) return;
   e.preventDefault();
   finishTabSettle?.();
-  openTabContext(row, e.clientX || undefined);
+  openTabContext(row, e.clientX || undefined, row.classList.contains('tab-group'));
 });
 
-for (const popup of [tabContext, bookmarkMenu, menu]) {
+for (const popup of [tabContext, addressContext, pageMenu(), bookmarkMenu, menu]) {
   popup.addEventListener('keydown', e => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
     const items = [...popup.querySelectorAll('button:not([hidden]):not(:disabled)')];
@@ -387,35 +467,11 @@ for (const popup of [tabContext, bookmarkMenu, menu]) {
     e.preventDefault();
     const index = items.indexOf(document.activeElement);
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 :
-      (index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      index < 0 ? (e.key === 'ArrowDown' ? 0 : items.length - 1) :
+        (index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
     items[next].focus();
   });
 }
-tabContext.addEventListener('click', async e => {
-  const button = e.target.closest('[data-tab-action]');
-  const tab = state.tabs.find(item => item.id === contextTabId);
-  if (!button || button.disabled || !tab) return;
-  const action = button.dataset.tabAction;
-  if (action === 'copy') {
-    try {
-      await navigator.clipboard.writeText(displayUrl(tab.url));
-      toast('Адрес скопирован');
-    } catch {
-      toast('Не удалось скопировать адрес');
-    }
-    if (tab.id === contextTabId) dismissLayer();
-    return;
-  }
-  if (action === 'group') {
-    openPanel('tabs');
-    openGroupEditor(tab);
-    return;
-  }
-  closeLayer();
-  if (action === 'select') selectTab(tab.id);
-  else if (action === 'close') closeTab(tab.id);
-  else if (action === 'duplicate') run('add_tab', { url: tab.url, private: Boolean(tab.private) });
-});
 
 function revealTab(tab) {
   if (!tab || tabStrip.clientWidth === 0) return;
@@ -659,9 +715,11 @@ function setLayer() {
   layerQueued = true;
   queueMicrotask(() => {
     layerQueued = false;
-    const surface = !panel.hidden ? settingsPanel : [bookmarkMenu, tabContext, downloads, extensions, updatePanel, menu, suggest].find(item => !item.hidden);
-    backdrop.hidden = !surface || !panel.hidden;
-    chrome.inert = !panel.hidden || !welcome.hidden;
+    const dialog = [siteDialog(), groupEditor].find(item => item.open);
+    const surface = dialog ?? (!panel.hidden ? settingsPanel : [pageMenu(), addressContext, siteControls(), bookmarkMenu, tabContext, downloads, extensions, updatePanel, menu, suggest].find(item => !item.hidden));
+    backdrop.hidden = !surface || !panel.hidden || Boolean(dialog);
+    chrome.inert = !panel.hidden || !welcome.hidden || Boolean(dialog);
+    $('site-icon').setAttribute('aria-expanded', String(!siteControls().hidden));
     $('menu-button').setAttribute('aria-expanded', String(!menu.hidden));
     $('downloads-button').setAttribute('aria-expanded', String(!downloads.hidden));
     $('extensions-button').setAttribute('aria-expanded', String(!extensions.hidden));
@@ -678,7 +736,7 @@ function setLayer() {
     }
     syncOverlay();
     const { key, read } = glassPage();
-    liquidGlass.show(surface ?? null, key, read);
+    liquidGlass.show(surface ?? null, key, dialog ? null : read);
   });
 }
 function hideSuggestions() {
@@ -692,10 +750,19 @@ function hideSuggestions() {
   setLayer();
 }
 function closeLayer() {
+  layerRevision++;
   $('vault-secret').value = '';
   closeBookmarkMenu();
   contextTabId = undefined;
+  tabContextAnchor = undefined;
   tabContext.hidden = true;
+  if (!addressContext.hidden) {
+    editAddress = false;
+    address.value = displayUrl(state.currentUrl ?? '');
+  }
+  addressContext.hidden = true;
+  siteControls().hidden = true;
+  closePageMenu();
   menu.hidden = true;
   downloads.hidden = true;
   extensions.hidden = true;
@@ -708,12 +775,19 @@ function closeLayer() {
 }
 function dismissLayer() {
   const folderButton = bookmarkMenu.hidden ? null : bookmarkAnchor;
-  const target = contextTabId ? tabList.querySelector('[data-id="' + contextTabId + '"] .tab-select')
+  const target = tabContextAnchor ?? (!siteControls().hidden ? $('site-icon') : !pageMenu().hidden ? null
     : !downloads.hidden ? $('downloads-button') : !extensions.hidden ? $('extensions-button')
-    : !updatePanel.hidden ? $('update-button') : !panel.hidden ? panelReturnFocus : !menu.hidden ? $('menu-button') : address;
+    : !updatePanel.hidden ? $('update-button') : !panel.hidden ? panelReturnFocus : !menu.hidden ? $('menu-button') : address);
+  const inPage = !pageMenu().hidden;
   closeLayer();
+  const revision = layerRevision;
+  if (inPage) {
+    run('activate_tab', { id: state.activeTabId });
+    return;
+  }
   run('focus_chrome').then(() => {
-    if ([bookmarkMenu, tabContext, menu, panel, downloads, extensions, updatePanel, suggest].every(layer => layer.hidden)) {
+    if (revision !== layerRevision) return;
+    if ([bookmarkMenu, tabContext, addressContext, siteControls(), pageMenu(), menu, panel, downloads, extensions, updatePanel, suggest].every(layer => layer.hidden)) {
       const previous = folderButton ?? target;
       (previous?.getClientRects().length ? previous : $('menu-button')).focus({ preventScroll: true });
     }
@@ -839,12 +913,75 @@ function navigate(input) {
   return run('navigate', { input });
 }
 
+function restoreAddressEdit() {
+  const saved = addressEdit;
+  closeLayer();
+  addressEdit = undefined;
+  if (!saved) return false;
+  address.focus({ preventScroll: true });
+  address.value = saved.value;
+  address.setSelectionRange(saved.start, saved.end);
+  return true;
+}
+
+async function addressAction(action) {
+  const saved = addressEdit;
+  if (!restoreAddressEdit()) return;
+  const selected = saved.value.slice(saved.start, saved.end);
+  try {
+    if (action === 'select') {
+      address.select();
+      return;
+    }
+    if (action === 'copy' || action === 'cut') {
+      await navigator.clipboard.writeText(selected);
+      if (action === 'copy') return;
+    }
+    const text = action === 'cut' ? '' : isWindows ? await core.invoke('clipboard_text') : await navigator.clipboard.readText();
+    const input = text.replace(/[\r\n]+/g, ' ');
+    if (document.activeElement !== address || address.value !== saved.value || state.activeTabId !== saved.tab) return;
+    if (action === 'go') {
+      if (input.trim()) navigate(input.trim());
+      return;
+    }
+    address.setRangeText(input, saved.start, saved.end, 'end');
+    address.dispatchEvent(new Event('input'));
+  } catch (error) {
+    toast(typeof error === 'string' ? error : 'Не удалось прочитать или изменить буфер обмена');
+  }
+}
+
+address.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  if (document.activeElement !== address && addressContext.hidden) address.focus({ preventScroll: true });
+  if (addressContext.hidden) {
+    addressEdit = { value: address.value, start: address.selectionStart, end: address.selectionEnd, tab: state.activeTabId };
+  }
+  closeLayer();
+  const items = [];
+  for (const [action, label, glyph] of [
+    ['cut', 'Вырезать', 'close'], ['copy', 'Копировать', 'restore'],
+    ['paste', 'Вставить', 'clipboard'], ['go', 'Вставить и перейти', 'arrow'],
+    ['select', 'Выделить всё', 'edit'],
+  ]) {
+    const item = contextItem(label, glyph, () => addressAction(action));
+    item.disabled = (action === 'cut' || action === 'copy') && addressEdit.start === addressEdit.end ||
+      action === 'select' && !addressEdit.value;
+    items.push(item);
+  }
+  addressContext.firstElementChild.replaceChildren(...items);
+  addressContext.hidden = false;
+  alignPopup(addressContext, e.clientX || address.getBoundingClientRect().left);
+  setLayer();
+  addressContext.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+});
 address.addEventListener('focus', () => {
   if ([menu, downloads, extensions, updatePanel, bookmarkMenu, tabContext].some(popup => !popup.hidden)) closeLayer();
   editAddress = true;
   address.select();
 });
 address.addEventListener('blur', () => {
+  if (!addressContext.hidden) return;
   editAddress = false;
   address.value = displayUrl(state.currentUrl ?? '');
   hideSuggestions();
@@ -1128,7 +1265,11 @@ function openPanel(view) {
   $('vault-secret').value = '';
   closeBookmarkMenu();
   contextTabId = undefined;
+  tabContextAnchor = undefined;
   tabContext.hidden = true;
+  addressContext.hidden = true;
+  siteControls().hidden = true;
+  closePageMenu();
   menu.hidden = true;
   downloads.hidden = true;
   extensions.hidden = true;
@@ -1182,6 +1323,7 @@ function renderTabList() {
     const row = collectionItem(tab, () => selectTab(tab.id), () => closeTab(tab.id), 'Закрыть вкладку', true);
     row.classList.toggle('active', tab.id === state.activeTabId);
     const group = button('Группа вкладок', 'group', 'icon-button', () => openGroupEditor(tab));
+    group.disabled = Boolean(tab.pinned);
     group.dataset.editGroup = tab.id;
     row.lastElementChild.before(group);
     return row;
@@ -1189,8 +1331,11 @@ function renderTabList() {
 }
 
 let groupingTab;
-function openGroupEditor(tab) {
+let groupReturnFocus;
+function openGroupEditor(tab, anchor) {
+  if (groupEditor.open) return;
   groupingTab = tab;
+  groupReturnFocus = anchor;
   const select = $('tab-group-select');
   select.replaceChildren(new Option('Без группы', ''), new Option('Новая группа', 'new'));
   const groups = new Map();
@@ -1202,6 +1347,7 @@ function openGroupEditor(tab) {
   updateGroupEditor();
   $('tab-group-error').hidden = true;
   groupEditor.showModal();
+  setLayer();
 }
 function updateGroupEditor() {
   const target = $('tab-group-select').value;
@@ -1218,8 +1364,11 @@ groupEditor.addEventListener('cancel', e => {
 });
 groupEditor.addEventListener('close', () => {
   const previous = $('tab-items').querySelector('[data-edit-group="' + groupingTab?.id + '"]');
-  (previous ?? $('panel-close')).focus({ preventScroll: true });
+  const origin = groupReturnFocus?.getClientRects().length ? groupReturnFocus : previous;
+  (origin ?? (panel.hidden ? $('menu-button') : $('panel-close'))).focus({ preventScroll: true });
   groupingTab = undefined;
+  groupReturnFocus = undefined;
+  setLayer();
 });
 groupEditor.querySelector('form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -1619,6 +1768,7 @@ async function syncWindow() {
 }
 function dispatch(action) {
   if (!welcome.hidden) return;
+  if (siteDialog().open) return;
   if (action === 'address') return focusAddress();
   if (action === 'newtab') return newTab();
   if (action === 'private') return newTab(true);
@@ -1632,6 +1782,10 @@ function dispatch(action) {
   if (action === 'bookmarks') return openPanel(action);
   if (action === 'transfer') return openPanel(action);
   if (action === 'profiles') return openPanel(action);
+  if (action === 'feedback') {
+    closeLayer();
+    return run('add_tab', { url: 'https://github.com/cyberangeldrip-source/aurora-browser/issues/new' });
+  }
   if (action === 'downloads') return toggleDownloads();
   if (action === 'next-tab' || action === 'previous-tab') return cycle(action === 'next-tab' ? 1 : -1);
   if (action.startsWith('tab-')) {
@@ -1673,7 +1827,8 @@ document.addEventListener('click', (e) => {
 });
 chrome.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
-  if (!tabContext.hidden ||
+  if (!tabContext.hidden || !addressContext.hidden || !pageMenu().hidden ||
+      (!siteControls().hidden && !e.target.closest('#site-icon')) ||
       (!menu.hidden && !e.target.closest('#menu-button')) ||
       (!downloads.hidden && !e.target.closest('#downloads-button')) ||
       (!extensions.hidden && !e.target.closest('#extensions-button')) ||
@@ -1688,9 +1843,10 @@ chrome.addEventListener('pointerdown', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (!welcome.hidden) return;
-  if (confirmDialog.open || bookmarkEditor.open || groupEditor.open) return;
+  if (confirmDialog.open || bookmarkEditor.open || groupEditor.open || siteDialog().open) return;
   if (e.key === 'Escape') {
-    if ([bookmarkMenu, tabContext, suggest, panel, menu, downloads, extensions, updatePanel].some(layer => !layer.hidden)) dismissLayer();
+    if (!addressContext.hidden) restoreAddressEdit();
+    else if ([bookmarkMenu, tabContext, siteControls(), pageMenu(), suggest, panel, menu, downloads, extensions, updatePanel].some(layer => !layer.hidden)) dismissLayer();
     else if (document.activeElement === address) address.blur();
     return;
   }
@@ -1737,6 +1893,7 @@ function refreshGlassViewport() {
   if (currentOverlay) setLayer();
 }
 window.addEventListener('resize', () => {
+  positionPageMenu();
   if (window.innerWidth === chromeWidth) return;
   chromeWidth = window.innerWidth;
   if (!tabContext.hidden) closeLayer();
@@ -1746,6 +1903,7 @@ window.addEventListener('resize', () => {
 });
 async function init() {
   if (!core || !event) return toast('Не удалось подключиться к ядру Aurora');
+  bindSiteUi();
   try {
     await Promise.all([
       event.listen('au://state', scheduleSync),
@@ -1756,6 +1914,7 @@ async function init() {
         refreshGlassViewport();
       }),
       event.listen('au://shortcut', (e) => dispatch(e.payload)),
+      event.listen('au://site-ui', refreshSiteRequest),
     ]);
   } catch (error) {
     toast(error);
@@ -1763,6 +1922,9 @@ async function init() {
   await resync();
   syncWindow();
   if (state.meta?.welcome) startWelcome();
-  else startUpdateUi();
+  else {
+    refreshSiteRequest();
+    startUpdateUi();
+  }
 }
 init();

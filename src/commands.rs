@@ -123,6 +123,119 @@ pub fn edit_tab_group(app: AppHandle, id: u32, edit: TabGroupEdit) -> Result<(),
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextAction {
+    Reload,
+    Pin,
+    Unpin,
+    Mute,
+    Unmute,
+    NewInGroup,
+    CloseGroup,
+    CloseOthers,
+    CloseRight,
+}
+
+#[tauri::command]
+pub async fn tab_context_action(
+    app: AppHandle,
+    id: u32,
+    action: ContextAction,
+) -> Result<(), String> {
+    browser::on_main(app, move |app| {
+        let state = app.state::<AppState>();
+        match action {
+            ContextAction::Pin | ContextAction::Unpin => {
+                let mut store = state.store_guard();
+                store.set_pinned(id, matches!(action, ContextAction::Pin))?;
+                state.save_tabs(&store);
+            }
+            ContextAction::Mute | ContextAction::Unmute => {
+                #[cfg(windows)]
+                {
+                    let muted = matches!(action, ContextAction::Mute);
+                    let mut store = state.store_guard();
+                    let tab = store.tab_mut(id).ok_or("Вкладка закрыта")?;
+                    if let Some(view) = app.get_webview(&tab.label) {
+                        crate::windows::set_muted(&view, muted)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    tab.muted = muted;
+                    state.save_tabs(&store);
+                }
+                #[cfg(not(windows))]
+                return Err("Управление звуком вкладки доступно в Windows".into());
+            }
+            ContextAction::Reload => {
+                let label = state
+                    .store_guard()
+                    .tab_mut(id)
+                    .ok_or("Вкладка закрыта")?
+                    .label
+                    .clone();
+                if let Some(view) = app.get_webview(&label) {
+                    #[cfg(windows)]
+                    crate::windows::action(&view, "reload").map_err(|error| error.to_string())?;
+                    #[cfg(not(windows))]
+                    view.eval("location.reload()")
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            ContextAction::NewInGroup => {
+                let (private, group) = {
+                    let mut store = state.store_guard();
+                    let tab = store.tab_mut(id).ok_or("Вкладка закрыта")?;
+                    (
+                        tab.private,
+                        tab.group.as_ref().ok_or("У вкладки нет группы")?.id.clone(),
+                    )
+                };
+                browser::new_tab(app, None, None, private)?;
+                let mut store = state.store_guard();
+                let active = store.tabs.active_id;
+                store.edit_tab_group(active, TabGroupEdit::Join { id: group })?;
+                state.save_tabs(&store);
+            }
+            ContextAction::CloseGroup | ContextAction::CloseOthers | ContextAction::CloseRight => {
+                let targets = {
+                    let store = state.store_guard();
+                    let tabs = &store.tabs.tabs;
+                    let index = tabs
+                        .iter()
+                        .position(|tab| tab.id == id)
+                        .ok_or("Вкладка закрыта")?;
+                    let anchor = &tabs[index];
+                    tabs.iter()
+                        .enumerate()
+                        .filter(|(position, tab)| match action {
+                            ContextAction::CloseGroup => {
+                                anchor.group.as_ref().is_some_and(|group| {
+                                    tab.private == anchor.private
+                                        && tab
+                                            .group
+                                            .as_ref()
+                                            .is_some_and(|item| item.id == group.id)
+                                })
+                            }
+                            ContextAction::CloseOthers => !tab.pinned && tab.id != id,
+                            ContextAction::CloseRight => !tab.pinned && *position > index,
+                            _ => false,
+                        })
+                        .map(|(_, tab)| tab.id)
+                        .collect::<Vec<_>>()
+                };
+                for target in targets.into_iter().rev() {
+                    browser::close(app, target)?;
+                }
+            }
+        }
+        browser::sync(app);
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 pub fn toggle_tab_group(app: AppHandle, id: u32) -> Result<(), String> {
     let state = app.state::<AppState>();
@@ -156,6 +269,8 @@ pub fn ui_state(app: AppHandle) -> Value {
                 "url": tab.url,
                 "title": tab.title,
                 "private": tab.private,
+                "pinned": tab.pinned,
+                "muted": tab.muted,
                 "group": tab.group,
                 "faviconRevision": tab.favicon_revision,
             })

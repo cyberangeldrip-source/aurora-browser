@@ -11,6 +11,8 @@ mod onboarding;
 mod os_integration;
 mod pages;
 mod profiles;
+#[cfg(windows)]
+mod site_ui;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod update;
 #[cfg(windows)]
@@ -168,6 +170,7 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
         commands::activate_tab,
         commands::close_tab,
         commands::move_tab,
+        commands::tab_context_action,
         commands::edit_tab_group,
         commands::toggle_tab_group,
         commands::reopen_tab,
@@ -213,6 +216,11 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
         os_integration::system_integration,
         os_integration::set_autostart,
         os_integration::default_browser_settings,
+        site_ui::site_request,
+        site_ui::resolve_site_request,
+        site_ui::site_permissions,
+        site_ui::set_site_permission,
+        windows::clipboard_text,
     ];
     #[cfg(all(windows, target_arch = "x86_64"))]
     let update_invoke: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -320,6 +328,8 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
             if window.label() == "main"
                 && matches!(event, tauri::WindowEvent::CloseRequested { .. })
             {
+                #[cfg(windows)]
+                site_ui::cancel_all(window.app_handle());
                 window.state::<AppState>().save_before_exit();
             }
         })
@@ -343,6 +353,11 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
                         | "system_integration"
                         | "set_autostart"
                         | "default_browser_settings"
+                        | "site_request"
+                        | "resolve_site_request"
+                        | "site_permissions"
+                        | "set_site_permission"
+                        | "clipboard_text"
                 ) {
                     return vault_invoke(request);
                 }

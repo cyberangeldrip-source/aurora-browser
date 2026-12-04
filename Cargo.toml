@@ -1,6 +1,6 @@
 [package]
 name = "aurora-browser"
-version = "1.10.2"
+version = "1.11.0"
 description = "Aurora — быстрый стеклянный браузер с Rust-ядром"
 authors = ["Aurora Browser"]
 license = "MIT"
@@ -25,7 +25,7 @@ notify = "8.2"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]

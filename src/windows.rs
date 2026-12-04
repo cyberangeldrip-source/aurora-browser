@@ -27,11 +27,11 @@ fn title(view: &ICoreWebView2) -> windows::core::Result<String> {
     Ok(take_pwstr(raw))
 }
 
-pub fn install(view: &Webview, id: u32) -> tauri::Result<()> {
+pub fn install(view: &Webview, id: u32, muted: bool) -> tauri::Result<()> {
     let app = view.app_handle().clone();
     view.with_webview(move |platform| {
         // The callbacks and controller stay on WebView2's STA UI thread.
-        let result = unsafe { attach_events(platform.controller(), &app, id) };
+        let result = unsafe { attach_events(platform.controller(), &app, id, muted) };
         if let Err(error) = result {
             eprintln!("Aurora: tab {id}: {error}");
         }
@@ -42,8 +42,14 @@ unsafe fn attach_events(
     controller: ICoreWebView2Controller,
     app: &tauri::AppHandle,
     id: u32,
+    muted: bool,
 ) -> windows::core::Result<()> {
     let view = controller.CoreWebView2()?;
+    if muted {
+        if let Ok(audio) = view.cast::<ICoreWebView2_8>() {
+            let _ = audio.SetIsMuted(true);
+        }
+    }
     let mut token = 0;
 
     let navigation = Rc::new(Cell::new(0));
@@ -76,6 +82,7 @@ unsafe fn attach_events(
                     args.IsNewDocument(&mut new_document)?;
                     if new_document.as_bool() {
                         source_document.set(true);
+                        crate::site_ui::cancel_tab(&address_app, id);
                     }
                     browser::source_changed(&address_app, id, &url, !new_document.as_bool());
                 }
@@ -177,6 +184,7 @@ unsafe fn attach_events(
     attach_shortcuts(&controller, app, false)?;
     attach_popups(&view, app, id, &mut token)?;
     attach_downloads(&view, app, id, &mut token)?;
+    crate::site_ui::attach(&view, app, id);
     if let Ok(icons) = view.cast::<ICoreWebView2_15>() {
         let icon_app = app.clone();
         let _ = icons.add_FaviconChanged(
@@ -620,6 +628,51 @@ pub fn action(view: &Webview, action: &str) -> tauri::Result<()> {
             browser::emit(&app, "au://notice", error.to_string());
         }
     })
+}
+
+pub fn set_muted(view: &Webview, muted: bool) -> tauri::Result<()> {
+    view.with_webview(move |platform| unsafe {
+        if let Ok(audio) = platform
+            .controller()
+            .CoreWebView2()
+            .and_then(|view| view.cast::<ICoreWebView2_8>())
+        {
+            let _ = audio.SetIsMuted(muted);
+        }
+    })
+}
+
+#[tauri::command]
+pub fn clipboard_text() -> std::result::Result<String, String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+
+    unsafe {
+        OpenClipboard(None).map_err(|_| "Буфер обмена занят. Повторите вставку.")?;
+        let read = || {
+            const UNICODE_TEXT: u32 = 13;
+            let handle =
+                GetClipboardData(UNICODE_TEXT).map_err(|_| "В буфере обмена нет текста")?;
+            let block = HGLOBAL(handle.0);
+            let length = GlobalSize(block) / 2;
+            let pointer = GlobalLock(block).cast::<u16>();
+            if pointer.is_null() {
+                return Err("Не удалось прочитать буфер обмена");
+            }
+            let words = std::slice::from_raw_parts(pointer, length.min(65536));
+            let end = words
+                .iter()
+                .position(|&word| word == 0)
+                .unwrap_or(words.len());
+            let text = String::from_utf16_lossy(&words[..end]);
+            let _ = GlobalUnlock(block);
+            Ok(text)
+        };
+        let result = read();
+        let _ = CloseClipboard();
+        result.map_err(str::to_owned)
+    }
 }
 
 pub fn raise(view: &Webview) {

@@ -218,7 +218,11 @@ impl Store {
                 tab.title = urls::title_for_url(&restored);
             }
             tab.url = restored;
+            if tab.pinned {
+                tab.group = None;
+            }
         }
+        tabs.tabs.sort_by_key(|tab| !tab.pinned);
         if tabs.tabs.is_empty() {
             tabs = Self::default_tabs(&settings.homepage);
         }
@@ -538,7 +542,55 @@ impl Store {
     }
 
     pub fn move_tab(&mut self, id: u32, before: Option<u32>) -> bool {
+        let Some(pinned) = self
+            .tabs
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| tab.pinned)
+        else {
+            return false;
+        };
+        let first_normal = self
+            .tabs
+            .tabs
+            .iter()
+            .find(|tab| !tab.pinned)
+            .map(|tab| tab.id);
+        let before = match before {
+            Some(id) => {
+                let Some(target) = self.tabs.tabs.iter().find(|tab| tab.id == id) else {
+                    return false;
+                };
+                if target.pinned == pinned {
+                    Some(id)
+                } else {
+                    first_normal
+                }
+            }
+            None if pinned => first_normal,
+            None => None,
+        };
         move_before(&mut self.tabs.tabs, id, before, |tab| tab.id)
+    }
+
+    pub fn set_pinned(&mut self, id: u32, pinned: bool) -> Result<(), String> {
+        let index = self
+            .tabs
+            .tabs
+            .iter()
+            .position(|tab| tab.id == id)
+            .ok_or("Вкладка закрыта")?;
+        if self.tabs.tabs[index].pinned != pinned {
+            let mut tab = self.tabs.tabs.remove(index);
+            tab.pinned = pinned;
+            if pinned {
+                tab.group = None;
+            }
+            let boundary = self.tabs.tabs.iter().take_while(|tab| tab.pinned).count();
+            self.tabs.tabs.insert(boundary, tab);
+        }
+        Ok(())
     }
 
     pub fn edit_tab_group(&mut self, id: u32, edit: TabGroupEdit) -> Result<(), String> {
@@ -549,6 +601,9 @@ impl Store {
             .position(|tab| tab.id == id)
             .ok_or("Вкладка больше недоступна")?;
         let tab = &self.tabs.tabs[index];
+        if tab.pinned {
+            return Err("Сначала открепите вкладку, чтобы добавить её в группу".into());
+        }
         let private = tab.private;
         let group = match edit {
             TabGroupEdit::Create { name } => {
@@ -580,6 +635,17 @@ impl Store {
                 return Ok(());
             }
             TabGroupEdit::Remove => None,
+            TabGroupEdit::Ungroup => {
+                let group = tab.group.as_ref().ok_or("У вкладки нет группы")?.id.clone();
+                for tab in self.tabs.tabs.iter_mut().chain(&mut self.recently_closed) {
+                    if tab.private == private
+                        && tab.group.as_ref().is_some_and(|item| item.id == group)
+                    {
+                        tab.group = None;
+                    }
+                }
+                return Ok(());
+            }
         };
         self.tabs.tabs[index].group = group;
         Ok(())
@@ -915,6 +981,9 @@ mod tests {
         assert!(group.collapsed);
         assert_eq!(Some(group), store.tabs.tabs[1].group.as_ref());
         assert!(store.tabs.tabs[2].group.is_none());
+        store.edit_tab_group(first, TabGroupEdit::Ungroup).unwrap();
+        assert_eq!(store.tabs.tabs.len(), 3);
+        assert!(store.tabs.tabs.iter().all(|tab| tab.group.is_none()));
     }
 
     #[test]
@@ -935,5 +1004,37 @@ mod tests {
         assert_eq!(store.tabs.active_id, second_id);
         let order: Vec<_> = store.tabs.tabs.iter().map(|tab| tab.id).collect();
         assert_eq!(order, [third_id, second_id, first]);
+    }
+
+    #[test]
+    fn pinned_tabs_stay_before_regular_tabs_when_reordered() {
+        let mut store = Store::load(
+            &std::env::temp_dir().join("aurora-pinned-tab-test-empty-profile"),
+            Vec::new(),
+        );
+        let first = store.tabs.tabs[0].id;
+        let second = store.allocate_tab("https://example.com/".into());
+        let third = store.allocate_tab("https://example.org/".into());
+        let (second_id, third_id) = (second.id, third.id);
+        store.tabs.tabs.extend([second, third]);
+        store.set_pinned(third_id, true).unwrap();
+        store.set_pinned(second_id, true).unwrap();
+        assert!(store.move_tab(third_id, None));
+        assert!(!store.move_tab(first, Some(third_id)));
+        assert!(store
+            .edit_tab_group(
+                third_id,
+                TabGroupEdit::Create {
+                    name: "Group".into()
+                }
+            )
+            .is_err());
+        assert_eq!(
+            store.tabs.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+            [second_id, third_id, first]
+        );
+        store.set_pinned(second_id, false).unwrap();
+        assert_eq!(store.tabs.tabs[0].id, third_id);
+        assert_eq!(store.tabs.active_id, first);
     }
 }

@@ -302,7 +302,7 @@ pub fn ensure_view(app: &AppHandle, tab: &Tab, start: &str) -> Result<Webview, S
         )
         .map_err(|error| format!("Не удалось открыть вкладку. {error}"))?;
     #[cfg(windows)]
-    if let Err(error) = crate::windows::install(&view, tab.id) {
+    if let Err(error) = crate::windows::install(&view, tab.id, tab.muted) {
         let _ = view.close();
         return Err(error.to_string());
     }
@@ -361,6 +361,8 @@ pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<(), String> {
     };
     let view = ensure_view(app, &tab, &tab.url)?;
     if previous != id {
+        #[cfg(windows)]
+        crate::site_ui::cancel_page_menu(app);
         media_fullscreen(app, previous, false);
     }
     {
@@ -404,6 +406,8 @@ pub fn close(app: &AppHandle, id: u32) -> Result<(), String> {
         media_fullscreen(app, id, false);
     }
     if let Some(view) = app.get_webview(&tab.label) {
+        #[cfg(windows)]
+        crate::site_ui::cancel_tab(app, id);
         view.close().map_err(|error| error.to_string())?;
     }
     #[cfg(windows)]
@@ -422,13 +426,31 @@ pub fn close(app: &AppHandle, id: u32) -> Result<(), String> {
 
 pub fn reopen(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let url = state
+    let restored = state
         .store_guard()
         .last_closed()
-        .map(|tab| tab.url.clone())
+        .cloned()
         .ok_or("Нет закрытых вкладок")?;
-    new_tab(app, Some(url), None, false)?;
-    state.store_guard().forget_last_closed();
+    let view = new_tab(app, Some(restored.url), None, false)?;
+    {
+        let mut store = state.store_guard();
+        let id = store.tabs.active_id;
+        if let Some(tab) = store.tab_mut(id) {
+            tab.group = restored.group;
+            tab.muted = restored.muted;
+        }
+        if restored.pinned {
+            store.set_pinned(id, true)?;
+        }
+        store.forget_last_closed();
+        state.save_tabs(&store);
+    }
+    #[cfg(windows)]
+    if restored.muted {
+        let _ = crate::windows::set_muted(&view, true);
+    }
+    #[cfg(not(windows))]
+    drop(view);
     sync(app);
     Ok(())
 }

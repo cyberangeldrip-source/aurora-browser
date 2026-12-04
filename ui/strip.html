@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="tooltip.css">
   <script src="liquid.js" defer></script>
   <script src="update.js" defer></script>
+  <script src="site-ui.js" defer></script>
   <script src="welcome.js" defer></script>
   <script src="strip.js" defer></script>
   <script src="manage.js" defer></script>
@@ -40,7 +41,7 @@
         <button type="button" class="icon-button" hidden id="toolbar-newtab" data-icon="plus" data-command="newtab" title="Новая вкладка (Ctrl+T)"></button>
       </div>
       <form id="omnibox" role="search">
-        <span id="site-icon" title="Адрес сайта" aria-hidden="true"></span>
+        <button type="button" class="icon-button" id="site-icon" title="Разрешения сайта" aria-label="Разрешения сайта" aria-expanded="false" aria-controls="site-controls" disabled></button>
         <input id="address" role="combobox" aria-label="Поиск или адрес" placeholder="Поиск или адрес" type="text" autocomplete="off" spellcheck="false" aria-controls="suggest" aria-expanded="false" aria-autocomplete="list">
         <button type="button" class="icon-button star" id="bookmark" data-icon="star" title="Добавить в закладки (Ctrl+D)" aria-pressed="false"></button>
         <div class="progress" id="progress" hidden></div>
@@ -63,15 +64,25 @@
   <div id="suggest" class="glass" role="listbox" aria-label="Подсказки" hidden><div id="suggest-items"></div></div>
   <section id="bookmark-menu" class="menu glass" aria-label="Папка закладок" hidden><div class="menu-items" id="bookmark-menu-items"></div></section>
   <div id="tab-context" class="menu glass" role="menu" aria-label="Действия с вкладкой" hidden>
-    <div class="menu-items">
-      <button type="button" role="menuitem" data-tab-action="select" data-icon="arrow">Перейти к вкладке</button>
-      <button type="button" role="menuitem" data-tab-action="duplicate" data-icon="restore">Дублировать вкладку</button>
-      <button type="button" role="menuitem" data-tab-action="copy" data-icon="link">Копировать адрес</button>
-      <button type="button" role="menuitem" data-tab-action="group" data-icon="group">Группа вкладок</button>
-      <hr>
-      <button type="button" role="menuitem" data-tab-action="close" data-icon="close">Закрыть вкладку</button>
-    </div>
+    <div class="menu-items"></div>
   </div>
+  <div id="address-context" class="menu glass" role="menu" aria-label="Действия с адресом" hidden>
+    <div class="menu-items"></div>
+  </div>
+  <div id="page-context" class="menu glass" role="menu" aria-label="Действия на странице" hidden>
+    <div class="menu-items"></div>
+  </div>
+  <section id="site-controls" class="menu glass" aria-labelledby="site-controls-title" hidden>
+    <header class="downloads-head">
+      <h2 id="site-controls-title">Разрешения сайта</h2>
+      <button type="button" class="icon-button" id="site-controls-close" data-icon="close" title="Закрыть"></button>
+    </header>
+    <div class="menu-items site-controls-body">
+      <p class="site-origin" id="site-controls-origin" dir="ltr"></p>
+      <p class="muted" id="site-controls-status" role="status"></p>
+      <div id="site-controls-list"></div>
+    </div>
+  </section>
   <div id="menu" class="menu glass" aria-label="Меню Aurora" hidden>
     <div class="menu-items">
       <button type="button" data-command="newtab" data-icon="plus">Новая вкладка <kbd>Ctrl+T</kbd></button>
@@ -94,6 +105,7 @@
       <button type="button" id="update-menu-button" data-icon="update" hidden>Обновления Aurora</button>
       <button type="button" data-command="transfer" data-icon="import">Перенос данных</button>
       <button type="button" data-command="profiles" data-icon="account">Профили и пароли</button>
+      <button type="button" data-command="feedback" data-icon="alert">Сообщить о проблеме</button>
     </div>
   </div>
 
@@ -341,7 +353,7 @@
       </div>
     </form>
   </dialog>
-  <dialog id="tab-group-editor" aria-labelledby="tab-group-title">
+  <dialog id="tab-group-editor" class="glass quick-dialog" aria-labelledby="tab-group-title">
     <form class="bookmark-editor">
       <h2 id="tab-group-title">Группа вкладок</h2>
       <label>Группа<select id="tab-group-select" class="filter-input" autofocus></select></label>
@@ -350,6 +362,22 @@
       <div class="button-row">
         <button type="button" class="pill" id="tab-group-cancel">Отмена</button>
         <button type="submit" class="pill" id="tab-group-save">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="site-dialog" class="glass quick-dialog" aria-labelledby="site-dialog-title" aria-describedby="site-dialog-origin">
+    <form class="bookmark-editor">
+      <div class="site-dialog-heading">
+        <span data-icon="lock" aria-hidden="true"></span>
+        <div><h2 id="site-dialog-title"></h2><p class="site-origin" id="site-dialog-origin" dir="ltr"></p></div>
+      </div>
+      <p class="site-dialog-message" id="site-dialog-message" dir="auto" hidden></p>
+      <label id="site-dialog-input-row" hidden>Ответ<input id="site-dialog-input" class="filter-input" autocomplete="off" maxlength="16384"></label>
+      <div class="button-row site-dialog-actions">
+        <button type="button" class="pill" id="site-dialog-block" hidden>Блокировать</button>
+        <button type="button" class="pill" id="site-dialog-cancel">Отмена</button>
+        <button type="button" class="pill" id="site-dialog-once" hidden>Только сейчас</button>
+        <button type="submit" class="pill update-primary" id="site-dialog-accept">ОК</button>
       </div>
     </form>
   </dialog>
