@@ -322,6 +322,23 @@ const liquidGlass = (() => {
     exit.finished.then(() => { if (motion === exit) clearSurface(); }, () => {});
   }
 
+  function enter(from) {
+    motion?.cancel();
+    motion = null;
+    if (!animated()) return;
+    const animation = owner.animate([from, opened], { duration: 197, easing: ease });
+    motion = animation;
+    animation.finished.then(() => {
+      if (motion === animation) motion = null;
+    }, () => {});
+  }
+
+  function replay(surface) {
+    if (owner !== surface || closing) return;
+    paint();
+    enter(closed);
+  }
+
   function show(surface, pageKey, readFrame) {
     if (!surface) return hide();
     if (owner === surface && !closing) {
@@ -348,7 +365,6 @@ const liquidGlass = (() => {
       owner = surface;
       key = pageKey;
     }
-    const plays = animated();
     if (renderer === undefined) {
       try { renderer = makeRenderer(); } catch { renderer = null; }
     }
@@ -364,14 +380,8 @@ const liquidGlass = (() => {
       else if (!owner.classList.contains('glass-ready')) paint();
     }
 
-    if (plays) {
-      const animation = owner.animate([from, opened], { duration: 197, easing: ease });
-      motion = animation;
-      animation.finished.then(() => {
-        if (motion === animation) motion = null;
-      }, () => {});
-    }
+    enter(from);
   }
 
-  return { show, prepare, setPage, animated, repaint: queueDraw };
+  return { show, replay, prepare, setPage, animated, repaint: queueDraw };
 })();

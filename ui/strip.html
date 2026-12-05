@@ -63,6 +63,20 @@
   </header>
 
   <div id="overlay-backdrop" hidden></div>
+  <img id="reload-frame" alt="" aria-hidden="true" hidden>
+  <div id="tab-preview" class="glass" aria-hidden="true" hidden>
+    <div class="tab-preview-heading">
+      <div id="tab-preview-icon"></div>
+      <div class="tab-preview-copy">
+        <strong id="tab-preview-title"></strong>
+        <span id="tab-preview-site"></span>
+      </div>
+    </div>
+    <div class="tab-preview-visual">
+      <span id="tab-preview-placeholder"></span>
+      <img id="tab-preview-image" alt="" hidden>
+    </div>
+  </div>
   <section id="page-problem" aria-labelledby="page-problem-title" hidden>
     <article id="page-problem-card" class="glass">
       <span data-icon="alert" class="problem-glyph" aria-hidden="true"></span>
@@ -222,6 +236,7 @@
               <label class="setting-row" for="glass-opacity"><span>Плотность стекла</span><input type="range" id="glass-opacity" data-setting="glass_opacity" min=".05" max=".45" step=".01"></label>
               <label class="setting-row" for="blur-strength"><span>Размытие</span><input type="range" id="blur-strength" data-setting="blur_strength" min="4" max="64" step="1"></label>
               <label class="setting-row" for="animations"><span>Анимации</span><input type="checkbox" class="switch" id="animations" data-setting="animations"></label>
+              <label class="setting-row" for="tab-previews"><span>Предпросмотр вкладок</span><input type="checkbox" class="switch" id="tab-previews" data-setting="tab_previews"></label>
               <label class="setting-row" for="animated-wallpaper"><span>Живой фон новой вкладки</span><input type="checkbox" class="switch" id="animated-wallpaper" data-setting="animated_wallpaper"></label>
               <label class="setting-row" for="ui-scale"><span>Масштаб интерфейса</span><input type="range" id="ui-scale" data-setting="ui_scale" min=".85" max="1.15" step=".05"></label>
               <label class="setting-row" for="compact"><span>Компактная панель</span><input type="checkbox" class="switch" id="compact" data-setting="compact"></label>

@@ -225,6 +225,9 @@ function showState(next) {
   const pageChanged = tabChanged || state.currentUrl !== next.currentUrl;
   const fullscreenChanged = Boolean(state.mediaFullscreen) !== Boolean(next.mediaFullscreen);
   state = next;
+  updateReloadFrame(next);
+  if (pageChanged || fullscreenChanged || (hoveredTab && !next.tabs.some(tab =>
+    String(tab.id) === hoveredTab.dataset.id && tab.url === previewedAddress))) closeTabPreview();
   if (fullscreenChanged) {
     root.classList.toggle('media-fullscreen', next.mediaFullscreen);
     if (next.mediaFullscreen && !activeSiteRequest) closeLayer();
@@ -417,6 +420,80 @@ function makeGroupChip(key) {
 
 const tabStrip = $('tabs-scroll');
 const tabList = $('tabs');
+const tabPreview = $('tab-preview');
+const tabPreviewImage = $('tab-preview-image');
+let hoveredTab;
+let previewedAddress;
+let previewTimer;
+let previewRevision = 0;
+let previewCapture = false;
+
+function closeTabPreview() {
+  clearTimeout(previewTimer);
+  ++previewRevision;
+  hoveredTab = undefined;
+  previewedAddress = undefined;
+  if (tabPreview.hidden) return;
+  tabPreview.hidden = true;
+  tabPreviewImage.hidden = true;
+  tabPreviewImage.removeAttribute('src');
+  setLayer();
+}
+
+tabList.addEventListener('pointerover', e => {
+  const row = e.target.closest?.('.tab');
+  if (row === hoveredTab) return;
+  closeTabPreview();
+  if (!row || e.buttons || e.pointerType === 'touch' || !root.classList.contains('tab-previews')) return;
+  const tab = state.tabs.find(item => String(item.id) === row.dataset.id);
+  if (!tab) return;
+  hoveredTab = row;
+  previewedAddress = tab.url;
+  const revision = previewRevision;
+  previewTimer = setTimeout(async () => {
+    if (!row.isConnected || revision !== previewRevision || currentOverlay || !welcome.hidden) return;
+    $('tab-preview-icon').replaceChildren(favicon(tab.url, tab.title, tab));
+    $('tab-preview-title').textContent = tab.title;
+    let domain;
+    try { domain = new URL(tab.url).hostname; } catch {}
+    $('tab-preview-site').textContent = tab.private ? 'Приватная вкладка' : internalPath(tab.url) !== null ? 'Aurora' : domain || 'Локальная страница';
+    const placeholder = $('tab-preview-placeholder');
+    const capture = isWindows && !tab.private && !previewCapture;
+    placeholder.textContent = tab.private ? 'Приватный просмотр'
+      : capture ? 'Загрузка предпросмотра…' : 'Предпросмотр недоступен';
+    tabPreview.hidden = false;
+    const anchor = row.getBoundingClientRect();
+    alignPopup(tabPreview, anchor.left + (anchor.width - tabPreview.offsetWidth) / 2);
+    setLayer();
+    if (liquidGlass.animated()) {
+      tabPreview.animate([{ opacity: 0, transform: 'translateY(-5px) scale(.972)' },
+        { opacity: 1, transform: 'none' }], { duration: 185, easing: 'cubic-bezier(.18,.82,.24,1)' });
+    }
+    if (!capture) return;
+    previewCapture = true;
+    try {
+      const sample = await core.invoke('tab_preview', { id: tab.id });
+      if (!sample || revision !== previewRevision || tabPreview.hidden) return;
+      const source = 'data:image/jpeg;base64,' + sample;
+      tabPreviewImage.src = source;
+      await tabPreviewImage.decode();
+      if (revision !== previewRevision || tabPreview.hidden || tabPreviewImage.src !== source) return;
+      tabPreviewImage.hidden = false;
+      if (liquidGlass.animated()) tabPreviewImage.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 135 });
+    } catch {} finally {
+      previewCapture = false;
+      if (revision === previewRevision && tabPreviewImage.hidden) placeholder.textContent = 'Предпросмотр недоступен';
+    }
+  }, 460);
+});
+tabList.addEventListener('pointerout', e => {
+  if (hoveredTab && (!(e.relatedTarget instanceof Node) || !hoveredTab.contains(e.relatedTarget))) closeTabPreview();
+});
+tabStrip.addEventListener('scroll', closeTabPreview, { passive: true });
+document.addEventListener('pointerdown', closeTabPreview, true);
+document.addEventListener('keydown', closeTabPreview, true);
+window.addEventListener('blur', closeTabPreview);
+
 let tabDrag;
 let suppressTabClickUntil = 0;
 let finishTabSettle;
@@ -775,6 +852,74 @@ function glassPage() {
     read: id && isWindows ? () => core.invoke('glass_frame', { id }) : null,
   };
 }
+const reloadFrame = $('reload-frame');
+let reloadTransition;
+let reloadTimer;
+let reloadFade;
+let passiveOverlay = false;
+
+function clearReloadFrame(fade = false) {
+  clearTimeout(reloadTimer);
+  reloadTransition = undefined;
+  reloadFade?.cancel();
+  if (reloadFrame.hidden) return;
+  if (fade && liquidGlass.animated()) {
+    const motion = reloadFrame.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 135, fill: 'forwards' });
+    reloadFade = motion;
+    motion.finished.then(() => { if (reloadFade === motion) clearReloadFrame(); }, () => {});
+    return;
+  }
+  reloadFade = undefined;
+  reloadFrame.hidden = true;
+  reloadFrame.removeAttribute('src');
+  setLayer();
+}
+
+function updateReloadFrame(next) {
+  const job = reloadTransition;
+  if (!job) return;
+  if (next.activeTabId !== job.id || next.currentUrl !== job.address || next.failed || next.mediaFullscreen) {
+    clearReloadFrame();
+  } else if (next.loading) {
+    job.loading = true;
+  } else if (job.loading) {
+    clearReloadFrame(true);
+  }
+}
+
+async function reloadWithTransition() {
+  const id = state.activeTabId;
+  if (!id || !isWindows || state.loading || state.failed || state.private || state.mediaFullscreen || !liquidGlass.animated()) {
+    return run('tab_action', { action: 'reload', id });
+  }
+  const job = { id, address: state.currentUrl, revision: layerRevision };
+  reloadTransition = job;
+  const { read } = glassPage();
+  const frame = read().then(async sample => {
+    if (!sample?.image || sample.image.length > 3_000_000) return null;
+    const image = new Image();
+    image.src = 'data:image/jpeg;base64,' + sample.image;
+    await image.decode();
+    return image;
+  }).catch(() => null);
+  const image = await Promise.race([frame, new Promise(resolve => setTimeout(resolve, 85))]);
+  if (reloadTransition !== job || job.revision !== layerRevision) return;
+  if (image) {
+    reloadFrame.src = image.src;
+    reloadFrame.hidden = false;
+    setLayer();
+    await Promise.resolve();
+    await syncOverlay();
+    if (reloadTransition !== job) return;
+    reloadTimer = setTimeout(() => clearReloadFrame(true), 390);
+  } else {
+    reloadTransition = undefined;
+  }
+  const result = await run('tab_action', { action: 'reload', id });
+  if (!result && reloadTransition === job) clearReloadFrame();
+  return result;
+}
+
 let overlaySync = Promise.resolve();
 function syncOverlay() {
   if (overlayPending || sentOverlay === currentOverlay) return overlaySync;
@@ -811,6 +956,7 @@ function setLayer() {
     const surface = dialog ?? (!panel.hidden ? settingsPanel : [pageMenu(), addressContext, siteControls(), bookmarkMenu, ...barContexts, downloads, extensions, updatePanel, menu, suggest, findPanel()].find(item => !item.hidden))
       ?? ($('page-problem').hidden ? null : $('page-problem-card'));
     const finding = surface === findPanel();
+    if (surface && !tabPreview.hidden) closeTabPreview();
     backdrop.hidden = !surface || finding || surface.id === 'page-problem-card' || !panel.hidden || Boolean(dialog);
     chrome.inert = !panel.hidden || !welcome.hidden || Boolean(dialog);
     $('site-icon').setAttribute('aria-expanded', String(!siteControls().hidden));
@@ -819,15 +965,20 @@ function setLayer() {
     $('extensions-button').setAttribute('aria-expanded', String(!extensions.hidden));
     $('update-button').setAttribute('aria-expanded', String(!updatePanel.hidden));
     clearTimeout(layerTimer);
-    if (surface) {
+    if (!reloadFrame.hidden) {
+      currentOverlay = 10000;
+    } else if (surface) {
       currentOverlay = finding && $('page-problem').hidden ? findPanel().offsetHeight + 40 : 10000;
+    } else if (!tabPreview.hidden) {
+      currentOverlay = tabPreview.offsetHeight + 16;
     } else if (!surface && currentOverlay) {
       // Keep the chrome at one size until the exit finishes, including rapid close/reopen clicks.
       layerTimer = setTimeout(() => {
         currentOverlay = 0;
         syncOverlay();
-      }, liquidGlass.animated() ? 155 : 0);
+      }, !passiveOverlay && liquidGlass.animated() ? 155 : 0);
     }
+    passiveOverlay = !surface && (!tabPreview.hidden || !reloadFrame.hidden);
     syncOverlay();
     const { key, read } = glassPage();
     liquidGlass.show(surface ?? null, key, dialog || surface?.id === 'page-problem-card' ? null : read);
@@ -845,6 +996,8 @@ function hideSuggestions() {
 }
 function closeLayer() {
   layerRevision++;
+  closeTabPreview();
+  clearReloadFrame();
   closeFind();
   $('vault-secret').value = '';
   closeBookmarkMenu();
@@ -1210,6 +1363,8 @@ function applySettings(settings) {
   root.classList.toggle('no-bookmark-bar', !settings.show_bookmark_bar);
   $('bookmark-bar').hidden = !settings.show_bookmark_bar;
   root.classList.toggle('no-motion', !settings.animations);
+  root.classList.toggle('tab-previews', settings.tab_previews !== false);
+  if (settings.tab_previews === false) closeTabPreview();
   root.style.setProperty('--accent', settings.accent);
   root.style.setProperty('--alpha', settings.glass_opacity);
   root.style.setProperty('--blur', settings.blur_strength + 'px');
@@ -2135,6 +2290,7 @@ function dispatch(action) {
     return;
   }
   if (!action.startsWith('zoom-')) closeLayer();
+  if (action === 'reload') return reloadWithTransition();
   return run('tab_action', { action });
 }
 
@@ -2255,6 +2411,8 @@ async function init() {
       event.listen('au://notice', (e) => toast(e.payload)),
       event.listen('au://downloads', refreshDownloads),
       event.listen('au://viewport', () => {
+        closeTabPreview();
+        clearReloadFrame();
         viewportRevision++;
         refreshGlassViewport();
       }),

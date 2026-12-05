@@ -26,6 +26,7 @@ pub struct Settings {
     pub compact: bool,
     /// Показывать ряд вкладок
     pub show_tab_row: bool,
+    pub tab_previews: bool,
     pub show_bookmark_bar: bool,
     pub download_directory: String,
     pub ask_download_location: bool,
@@ -52,6 +53,7 @@ impl Default for Settings {
             animated_wallpaper: true,
             compact: false,
             show_tab_row: true,
+            tab_previews: true,
             show_bookmark_bar: true,
             download_directory: String::new(),
             ask_download_location: false,

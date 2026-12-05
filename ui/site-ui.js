@@ -43,6 +43,7 @@ function repeatPageMenu(x, y) {
   request.x = x;
   request.y = y;
   renderPageMenu(request.items);
+  liquidGlass.replay(pageMenu());
   return true;
 }
 

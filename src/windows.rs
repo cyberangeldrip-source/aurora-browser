@@ -219,6 +219,7 @@ unsafe fn attach_events(
 
     let address_app = app.clone();
     let source_document = changed_document.clone();
+    let background_controller = controller.cast::<ICoreWebView2Controller2>().ok();
     view.add_SourceChanged(
         &SourceChangedEventHandler::create(Box::new(move |sender, args| {
             if let (Some(sender), Some(args)) = (sender, args) {
@@ -229,6 +230,16 @@ unsafe fn attach_events(
                     let mut new_document = BOOL::default();
                     args.IsNewDocument(&mut new_document)?;
                     if new_document.as_bool() {
+                        if let Some(controller) = &background_controller {
+                            let tauri::window::Color(r, g, b, a) =
+                                browser::page_background(&address_app, &url);
+                            let _ = controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                                A: a,
+                                R: r,
+                                G: g,
+                                B: b,
+                            });
+                        }
                         source_document.set(true);
                         crate::site_ui::cancel_tab(&address_app, id);
                         crate::find::stop(id);
@@ -1339,7 +1350,11 @@ pub fn raise(view: &Webview) {
     });
 }
 
-pub fn capture_glass_frame(view: &Webview, on_image: impl FnOnce(&str) + Send + 'static) {
+pub fn capture_page_frame(
+    view: &Webview,
+    quality: u8,
+    on_image: impl FnOnce(&str) + Send + 'static,
+) {
     let _ = view.with_webview(move |platform| unsafe {
         let Ok(native) = platform.controller().CoreWebView2() else {
             return;
@@ -1357,10 +1372,12 @@ pub fn capture_glass_frame(view: &Webview, on_image: impl FnOnce(&str) + Send + 
                 }
                 Ok(())
             }));
-        // Sample the WebView surface once when the chrome opens a lens.
+        let parameters = HSTRING::from(format!(
+            r#"{{"format":"jpeg","quality":{quality},"captureBeyondViewport":false}}"#
+        ));
         let _ = native.CallDevToolsProtocolMethod(
             windows::core::w!("Page.captureScreenshot"),
-            windows::core::w!(r#"{"format":"jpeg","quality":75,"captureBeyondViewport":false}"#),
+            &parameters,
             &callback,
         );
     });

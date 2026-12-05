@@ -43,6 +43,12 @@ fn shell(title: &str, body: &str, data: &PageData<'_>, page: &str) -> String {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>{title} · Aurora</title>
+<style>
+html{{background:#0a0a18;color-scheme:dark}}
+html[data-theme="light"]{{background:#edf0ff;color-scheme:light}}
+@media(prefers-color-scheme:light){{html[data-theme="system"]{{background:#edf0ff;color-scheme:light}}}}
+</style>
+{wallpaper_preload}
 <link rel="icon" href="{base}/favicon">
 <link rel="stylesheet" href="{base}/res/content.css">
 <link rel="stylesheet" href="{base}/res/tooltip.css">
@@ -60,6 +66,14 @@ fn shell(title: &str, body: &str, data: &PageData<'_>, page: &str) -> String {
             "no-motion"
         },
         accent = esc(&data.settings.accent),
+        wallpaper_preload = if page == "home-page" {
+            format!(
+                r#"<link rel="preload" as="image" href="{}/res/aurora-glass.jpg">"#,
+                urls::url_base()
+            )
+        } else {
+            String::new()
+        },
         title = esc(title),
         token = if page == "history-page" {
             esc(data.token)

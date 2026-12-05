@@ -54,7 +54,8 @@
     if (!target || event.pointerType === 'touch') return;
     trigger = target;
     timer = setTimeout(() => {
-      if (!target.isConnected || !target.dataset.tooltip) return hide();
+      if (!target.isConnected || !target.dataset.tooltip
+          || (target.matches('.tab-select') && document.documentElement.classList.contains('tab-previews'))) return hide();
       hint.textContent = target.dataset.tooltip;
       hint.hidden = false;
       const anchor = target.getBoundingClientRect();

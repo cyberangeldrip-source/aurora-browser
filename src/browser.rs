@@ -118,6 +118,8 @@ pub fn set_loading(app: &AppHandle, id: u32, loading: bool) {
         }
         tab.loading = loading;
         if loading {
+            #[cfg(windows)]
+            app.state::<crate::tab_previews::TabPreviews>().forget(id);
             tab.failed = false;
             tab.problem = None;
         }
@@ -146,6 +148,10 @@ pub fn completed(app: &AppHandle, id: u32, url: &url::Url, problem: Option<&'sta
         }
     }
     sync(app);
+    #[cfg(windows)]
+    if success {
+        crate::tab_previews::schedule(app, id);
+    }
     if success && !private && urls::is_web(url) {
         let tab_label = format!("tab-{id}");
         if let Some(view) = app.get_webview(&tab_label) {
@@ -280,7 +286,10 @@ pub fn ensure_view(app: &AppHandle, tab: &Tab, start: &str) -> Result<Webview, S
     let url = url::Url::parse(start).map_err(|error| error.to_string())?;
     let local = urls::local_html(&url).then(|| url.clone());
     let state = app.state::<AppState>();
+    let background = page_background(app, &url);
     let builder = tauri::webview::WebviewBuilder::new(&tab.label, WebviewUrl::External(url))
+        .background_color(background)
+        .focused(false)
         .on_navigation({
             let id = tab.id;
             move |url| {
@@ -347,7 +356,7 @@ pub fn ensure_view(app: &AppHandle, tab: &Tab, start: &str) -> Result<Webview, S
     let view = window
         .add_child(
             builder,
-            tauri::LogicalPosition::new(0.0, strip),
+            tauri::LogicalPosition::new(0.0, if cfg!(windows) { height } else { strip }),
             tauri::LogicalSize::new(width, (height - strip).max(1.0)),
         )
         .map_err(|error| format!("Не удалось открыть вкладку. {error}"))?;
@@ -358,6 +367,27 @@ pub fn ensure_view(app: &AppHandle, tab: &Tab, start: &str) -> Result<Webview, S
     }
 
     Ok(view)
+}
+
+pub fn page_background(app: &AppHandle, url: &url::Url) -> tauri::window::Color {
+    use tauri::window::Color;
+    if !urls::is_internal(url.as_str()) {
+        return Color(255, 255, 255, 255);
+    }
+    let state = app.state::<AppState>();
+    let light = match state.store_guard().settings.theme.as_str() {
+        "light" => true,
+        "system" => app
+            .get_window("main")
+            .and_then(|window| window.theme().ok())
+            .is_some_and(|theme| theme == tauri::Theme::Light),
+        _ => false,
+    };
+    if light {
+        Color(237, 240, 255, 255)
+    } else {
+        Color(10, 10, 24, 255)
+    }
 }
 
 pub fn new_tab(
@@ -451,6 +481,8 @@ pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<(), String> {
         state.save_tabs(&store);
     }
     let _ = layout::relayout(app);
+    #[cfg(windows)]
+    crate::tab_previews::schedule(app, id);
     if focus {
         let _ = view.set_focus();
     }
@@ -479,7 +511,7 @@ pub fn close(app: &AppHandle, id: u32) -> Result<(), String> {
     };
     if was_active {
         if let Some(next) = &next {
-            ensure_view(app, next, &next.url)?;
+            activate(app, next.id, false)?;
         } else {
             new_tab(app, None, None, false)?;
         }
@@ -515,6 +547,7 @@ pub fn detach_view(app: &AppHandle, id: u32) -> Result<(), String> {
         crate::windows::cancel_tab_close(id);
         crate::windows::forget_popup(id);
         crate::find::detach(id);
+        app.state::<crate::tab_previews::TabPreviews>().forget(id);
     }
     Ok(())
 }
@@ -572,13 +605,19 @@ pub fn visit(app: &AppHandle, input: &str) -> Result<(), String> {
     }
     let view = ensure_view(app, &tab, &target)?;
     view.navigate(url).map_err(|error| error.to_string())?;
+    let _ = layout::relayout(app);
     let _ = view.set_focus();
     Ok(())
 }
 
 pub fn refresh_internal(app: &AppHandle) {
     if let Some(view) = active_webview(app) {
-        if view.url().is_ok_and(|url| urls::is_internal(url.as_str())) {
+        if let Some(url) = view
+            .url()
+            .ok()
+            .filter(|url| urls::is_internal(url.as_str()))
+        {
+            let _ = view.set_background_color(Some(page_background(app, &url)));
             let _ = view.eval("location.reload()");
         }
     }

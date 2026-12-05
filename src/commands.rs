@@ -21,7 +21,10 @@ pub fn navigate(app: AppHandle, input: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn tab_action(app: AppHandle, action: String) -> Result<(), String> {
+pub fn tab_action(app: AppHandle, action: String, id: Option<u32>) -> Result<(), String> {
+    if id.is_some_and(|id| app.state::<AppState>().store_guard().tabs.active_id != id) {
+        return Ok(());
+    }
     if action == "home" {
         let state = app.state::<AppState>();
         let home = {
@@ -364,6 +367,10 @@ pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
     if update_theme {
         layout::set_theme(&app);
     }
+    #[cfg(windows)]
+    if !settings.tab_previews {
+        app.state::<crate::tab_previews::TabPreviews>().clear();
+    }
     if update_layout {
         let _ = layout::relayout(&app);
     }
@@ -404,7 +411,7 @@ pub async fn glass_frame(app: AppHandle, id: u32) -> Option<Value> {
             let Ok((width, height, top, _)) = layout::metrics(&handle) else { return };
             let Some(view) = browser::active_webview(&handle) else { return };
             if top > 0.0 && width > 0.0 && height > top {
-                crate::windows::capture_glass_frame(&view, move |image| {
+                crate::windows::capture_page_frame(&view, 75, move |image| {
                     let _ = send.try_send(json!({ "image": image, "width": width, "height": height - top, "top": top }));
                 });
             }

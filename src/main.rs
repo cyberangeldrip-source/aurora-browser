@@ -16,6 +16,8 @@ mod pages;
 mod profiles;
 #[cfg(windows)]
 mod site_ui;
+#[cfg(windows)]
+mod tab_previews;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod update;
 mod window_size;
@@ -113,9 +115,6 @@ pub mod layout {
             *visible = desired.clone();
             (previous, desired, changed)
         };
-        if let Some(view) = previous.and_then(|label| app.get_webview(&label)) {
-            view.hide()?;
-        }
         if let Some(view) = active.and_then(|label| app.get_webview(&label)) {
             view.set_bounds(Rect {
                 position: LogicalPosition::new(0.0, strip).into(),
@@ -124,6 +123,9 @@ pub mod layout {
             if changed {
                 view.show()?;
             }
+        }
+        if let Some(view) = previous.and_then(|label| app.get_webview(&label)) {
+            view.hide()?;
         }
         position_chrome(app, width, strip, overlay, changed)
     }
@@ -253,6 +255,7 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
         windows::clipboard_text,
         windows_dialog::choose_download_directory,
         commands::choose_browser_source,
+        tab_previews::tab_preview,
     ];
     #[cfg(all(windows, target_arch = "x86_64"))]
     let update_invoke: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -308,6 +311,8 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
             app.manage(profile);
             app.manage(layout::ActiveView::default());
             app.manage(layout::ChromeBounds::default());
+            #[cfg(windows)]
+            app.manage(tab_previews::TabPreviews::default());
             #[cfg(all(windows, target_arch = "x86_64"))]
             app.manage(update::Updater::default());
             app.manage(activation::watch(app.handle(), &path)?);
@@ -438,6 +443,7 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
                         | "clipboard_text"
                         | "choose_download_directory"
                         | "choose_browser_source"
+                        | "tab_preview"
                 ) {
                     return vault_invoke(request);
                 }

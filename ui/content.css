@@ -58,6 +58,13 @@ svg { display: block; width: 19px; height: 19px; flex: none; }
 .hero { display: grid; justify-items: start; }
 .home:not(.private-home) { margin-inline: auto; }
 .home:not(.private-home) .hero { justify-items: center; }
+:root:not(.no-motion) :is(.hero, .favorites, .library, .info) {
+  animation: page-content-in 185ms cubic-bezier(.18,.82,.24,1) both;
+}
+:root:not(.no-motion) .favorites { animation-delay: 24ms; }
+@keyframes page-content-in {
+  from { opacity: .7; transform: translateY(4px); }
+}
 .hero-lockup { display: flex; align-items: center; gap: clamp(10px, 1.8vw, 24px); margin: 0 0 26px; }
 .brand-mark { filter: drop-shadow(0 8px 22px rgb(128 216 255 / .21)); }
 .hero-lockup .brand-mark { display: block; width: clamp(44px, 6.2vw, 90px); height: auto; }
