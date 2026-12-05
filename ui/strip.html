@@ -18,6 +18,7 @@
 </head>
 <body>
   <header id="chrome" aria-label="Панель браузера">
+    <div id="window-drag-edge" aria-hidden="true" data-drag></div>
     <div class="tabs-row" id="tabs-row">
       <button type="button" class="brand" id="brand" title="Домашняя страница">
         <img src="aurora-mark.svg" alt="" width="27" height="27"><span>Aurora</span>
@@ -86,6 +87,8 @@
   <div id="tab-context" class="menu glass" role="menu" aria-label="Действия с вкладкой" hidden>
     <div class="menu-items"></div>
   </div>
+  <div id="tab-bar-context" class="menu glass" role="menu" aria-label="Панель вкладок" hidden><div class="menu-items"></div></div>
+  <div id="bookmark-bar-context" class="menu glass" role="menu" aria-label="Панель закладок" hidden><div class="menu-items"></div></div>
   <div id="address-context" class="menu glass" role="menu" aria-label="Действия с адресом" hidden>
     <div class="menu-items"></div>
   </div>

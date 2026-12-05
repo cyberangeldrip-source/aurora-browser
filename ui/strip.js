@@ -3,11 +3,15 @@
 const { core, event } = window.__TAURI__ ?? {};
 const $ = (id) => document.getElementById(id);
 const root = document.documentElement;
+if (window.__AURORA_NATIVE_DRAG_EDGE__) $('window-drag-edge').hidden = true;
 const address = $('address');
 const chrome = $('chrome');
 const welcome = $('welcome');
 const menu = $('menu');
 const tabContext = $('tab-context');
+const tabBarContext = $('tab-bar-context');
+const bookmarkBarContext = $('bookmark-bar-context');
+const barContexts = [tabContext, tabBarContext, bookmarkBarContext];
 const addressContext = $('address-context');
 const panel = $('panel-overlay');
 const bookmarkMenu = $('bookmark-menu');
@@ -424,13 +428,22 @@ function contextItem(label, glyph, click, danger = false) {
   return node;
 }
 
+function presentBarContext(popup, items, x, anchor) {
+  tabContextAnchor = anchor;
+  popup.querySelector('.menu-items').replaceChildren(...items);
+  popup.hidden = false;
+  alignPopup(popup, x ?? anchor.getBoundingClientRect().left + 12);
+  setLayer();
+  popup.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+}
+
 function openTabContext(row, pointerX, groupMenu = false) {
   const id = Number(groupMenu ? row.dataset.tabId : row.dataset.id);
   const tab = state.tabs.find(item => item.id === id);
   if (!tab) return;
   closeLayer();
   contextTabId = id;
-  tabContextAnchor = groupMenu ? row : row.querySelector('.tab-select');
+  const anchor = groupMenu ? row : row.querySelector('.tab-select');
   const items = [];
   const item = (label, glyph, action, danger) => items.push(contextItem(label, glyph, action, danger));
   const native = action => () => {
@@ -456,7 +469,6 @@ function openTabContext(row, pointerX, groupMenu = false) {
     items.push(document.createElement('hr'));
     item('Разгруппировать вкладки', 'group', groupAction('ungroup'));
     item('Закрыть группу', 'close', native('close_group'), true);
-    tabContext.setAttribute('aria-label', 'Действия с группой вкладок');
   } else {
     if (id !== state.activeTabId) item('Перейти к вкладке', 'arrow', () => { closeLayer(); selectTab(id); });
     item('Обновить', 'reload', native('reload'));
@@ -482,13 +494,9 @@ function openTabContext(row, pointerX, groupMenu = false) {
     item('Закрыть вкладку', 'close', () => { closeLayer(); closeTab(id); }, true);
     if (state.tabs.some(other => other.id !== id && !other.pinned)) item('Закрыть другие вкладки', 'close', native('close_others'));
     if (state.tabs.slice(state.tabs.indexOf(tab) + 1).some(other => !other.pinned)) item('Закрыть вкладки справа', 'close', native('close_right'));
-    tabContext.setAttribute('aria-label', 'Действия с вкладкой');
   }
-  tabContext.firstElementChild.replaceChildren(...items);
-  tabContext.hidden = false;
-  alignPopup(tabContext, pointerX ?? row.getBoundingClientRect().left + 12);
-  setLayer();
-  tabContext.querySelector('button:not([hidden])').focus({ preventScroll: true });
+  tabContext.setAttribute('aria-label', groupMenu && tab.group ? 'Действия с группой вкладок' : 'Действия с вкладкой');
+  presentBarContext(tabContext, items, pointerX, anchor);
 }
 
 tabList.addEventListener('contextmenu', e => {
@@ -499,7 +507,46 @@ tabList.addEventListener('contextmenu', e => {
   openTabContext(row, e.clientX || undefined, row.classList.contains('tab-group'));
 });
 
-for (const popup of [tabContext, addressContext, pageMenu(), bookmarkMenu, menu]) {
+document.addEventListener('contextmenu', e => {
+  if (e.defaultPrevented) return;
+  e.preventDefault();
+  if (!(e.target instanceof Element)) return;
+  if (e.target === backdrop) {
+    if (!repeatPageMenu(e.clientX, e.clientY)) dismissLayer();
+    return;
+  }
+  const bookmarks = e.target.closest('#bookmark-bar');
+  const tabs = e.target.closest('#tabs-row, #toolbar');
+  if (!bookmarks && !tabs) return;
+  if (e.target.closest('button, input, textarea, select')) return;
+  closeLayer();
+  const item = (label, glyph, action, disabled = false) => {
+    const node = contextItem(label, glyph, () => {
+      dismissLayer();
+      action();
+    });
+    node.disabled = disabled;
+    return node;
+  };
+  if (bookmarks) {
+    presentBarContext(bookmarkBarContext, [
+      item('Все закладки', 'star', () => openPanel('bookmarks')),
+      item(state.bookmarked ? 'Убрать текущую страницу' : 'Добавить текущую страницу',
+        'star', toggleBookmark, !state.canBookmark),
+      item('Скрыть панель закладок', 'close', () => changeSetting('show_bookmark_bar', false, true)),
+    ], e.clientX || undefined, $('bookmark-library'));
+  } else {
+    tabBarContext.classList.toggle('toolbar-context', tabs.id === 'toolbar');
+    presentBarContext(tabBarContext, [
+      item('Новая вкладка', 'plus', () => newTab()),
+      item('Приватная вкладка', 'private', () => newTab(true)),
+      item('Восстановить вкладку', 'restore', () => run('reopen_tab', { id: null }), !state.canReopen),
+      item('Все вкладки', 'tabs', () => openPanel('tabs')),
+    ], e.clientX || undefined, tabs.id === 'toolbar' ? $('menu-button') : $('newtab'));
+  }
+});
+
+for (const popup of [...barContexts, addressContext, pageMenu(), bookmarkMenu, menu]) {
   popup.addEventListener('keydown', e => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
     const items = [...popup.querySelectorAll('button:not([hidden]):not(:disabled)')];
@@ -761,7 +808,7 @@ function setLayer() {
     layerQueued = false;
     positionSiteDialog();
     const dialog = [siteDialog(), groupEditor, confirmDialog, bookmarkEditor].find(item => item.open);
-    const surface = dialog ?? (!panel.hidden ? settingsPanel : [pageMenu(), addressContext, siteControls(), bookmarkMenu, tabContext, downloads, extensions, updatePanel, menu, suggest, findPanel()].find(item => !item.hidden))
+    const surface = dialog ?? (!panel.hidden ? settingsPanel : [pageMenu(), addressContext, siteControls(), bookmarkMenu, ...barContexts, downloads, extensions, updatePanel, menu, suggest, findPanel()].find(item => !item.hidden))
       ?? ($('page-problem').hidden ? null : $('page-problem-card'));
     const finding = surface === findPanel();
     backdrop.hidden = !surface || finding || surface.id === 'page-problem-card' || !panel.hidden || Boolean(dialog);
@@ -803,7 +850,7 @@ function closeLayer() {
   closeBookmarkMenu();
   contextTabId = undefined;
   tabContextAnchor = undefined;
-  tabContext.hidden = true;
+  for (const popup of barContexts) popup.hidden = true;
   if (!addressContext.hidden) {
     editAddress = false;
     address.value = displayUrl(state.currentUrl ?? '');
@@ -835,7 +882,7 @@ function dismissLayer() {
   }
   run('focus_chrome').then(() => {
     if (revision !== layerRevision) return;
-    if ([bookmarkMenu, tabContext, addressContext, siteControls(), pageMenu(), menu, panel, downloads, extensions, updatePanel, suggest].every(layer => layer.hidden)) {
+    if ([bookmarkMenu, ...barContexts, addressContext, siteControls(), pageMenu(), menu, panel, downloads, extensions, updatePanel, suggest].every(layer => layer.hidden)) {
       const previous = folderButton ?? target;
       (previous?.getClientRects().length ? previous : $('menu-button')).focus({ preventScroll: true });
     }
@@ -1026,14 +1073,14 @@ address.addEventListener('contextmenu', e => {
       action === 'select' && !addressEdit.value;
     items.push(item);
   }
-  addressContext.firstElementChild.replaceChildren(...items);
+  addressContext.querySelector('.menu-items').replaceChildren(...items);
   addressContext.hidden = false;
   alignPopup(addressContext, e.clientX || address.getBoundingClientRect().left);
   setLayer();
   addressContext.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
 });
 address.addEventListener('focus', () => {
-  if ([menu, downloads, extensions, updatePanel, bookmarkMenu, tabContext].some(popup => !popup.hidden)) closeLayer();
+  if ([menu, downloads, extensions, updatePanel, bookmarkMenu, ...barContexts].some(popup => !popup.hidden)) closeLayer();
   editAddress = true;
   address.select();
 });
@@ -1478,7 +1525,7 @@ function openPanel(view) {
   closeBookmarkMenu();
   contextTabId = undefined;
   tabContextAnchor = undefined;
-  tabContext.hidden = true;
+  for (const popup of barContexts) popup.hidden = true;
   addressContext.hidden = true;
   siteControls().hidden = true;
   closePageMenu();
@@ -2120,7 +2167,7 @@ document.addEventListener('click', (e) => {
 });
 chrome.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
-  if (!tabContext.hidden || !addressContext.hidden || !pageMenu().hidden ||
+  if (barContexts.some(popup => !popup.hidden) || !addressContext.hidden || !pageMenu().hidden ||
       (!siteControls().hidden && !e.target.closest('#site-icon')) ||
       (!menu.hidden && !e.target.closest('#menu-button')) ||
       (!downloads.hidden && !e.target.closest('#downloads-button')) ||
@@ -2140,7 +2187,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!findPanel().hidden) closeFind(true);
     else if (!addressContext.hidden) restoreAddressEdit();
-    else if ([bookmarkMenu, tabContext, siteControls(), pageMenu(), suggest, panel, menu, downloads, extensions, updatePanel].some(layer => !layer.hidden)) dismissLayer();
+    else if ([bookmarkMenu, ...barContexts, siteControls(), pageMenu(), suggest, panel, menu, downloads, extensions, updatePanel].some(layer => !layer.hidden)) dismissLayer();
     else if (document.activeElement === address) address.blur();
     return;
   }
@@ -2192,7 +2239,7 @@ window.addEventListener('resize', () => {
   positionPageMenu();
   if (window.innerWidth === chromeWidth) return;
   chromeWidth = window.innerWidth;
-  if (!tabContext.hidden) closeLayer();
+  if (barContexts.some(popup => !popup.hidden)) closeLayer();
   if (suggestionRows.length) hideSuggestions();
   if (bookmarkAnchor) alignPopup(bookmarkMenu, bookmarkAnchor.getBoundingClientRect().left);
   refreshGlassViewport();

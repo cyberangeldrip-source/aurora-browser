@@ -7,11 +7,16 @@ use tauri::{Manager, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{take_pwstr, *};
 use windows::core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL,
+    GetWindowRect, IsZoomed, SetWindowPos, HTCAPTION, HTCLIENT, HTTOP, HWND_TOP, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WM_NCDESTROY, WM_NCHITTEST, WM_NCRBUTTONDOWN,
+    WM_NCRBUTTONUP,
 };
 
 use crate::{browser, core::urls};
@@ -1180,15 +1185,68 @@ pub fn control_download(id: u64, action: &str) -> std::result::Result<(), String
     .map_err(|error| error.to_string())
 }
 
-pub fn install_chrome_downloads(view: &Webview) {
+pub fn install_chrome(view: &Webview) {
     let app = view.app_handle().clone();
     let _ = view.with_webview(move |platform| unsafe {
         let controller = platform.controller();
         let _ = attach_shortcuts(&controller, &app, true);
         if let Ok(view) = controller.CoreWebView2() {
+            if let Ok(settings) = view.Settings() {
+                let _ = settings.SetAreDefaultContextMenusEnabled(false);
+            }
             let _ = attach_downloads(&view, &app, 0, &mut 0, |_| {});
         }
     });
+}
+
+pub fn install_top_drag_edge(window: &tauri::Window) -> tauri::Result<()> {
+    let hwnd = window.hwnd()?;
+    if !unsafe { SetWindowSubclass(hwnd, Some(top_drag_hit_test), 1, 0) }.as_bool() {
+        return Err(tauri::Error::Io(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn top_drag_hit_test(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(top_drag_hit_test), id);
+    }
+    if matches!(message, WM_NCRBUTTONDOWN | WM_NCRBUTTONUP)
+        && wparam.0 == HTCAPTION as usize
+        && is_top_drag_pixel(hwnd, lparam, true)
+    {
+        return LRESULT(0);
+    }
+    let hit = DefSubclassProc(hwnd, message, wparam, lparam);
+    if message == WM_NCHITTEST {
+        let resize_edge = hit.0 == HTTOP as isize;
+        let maximized_client = hit.0 == HTCLIENT as isize && IsZoomed(hwnd).as_bool();
+        if (resize_edge || maximized_client) && is_top_drag_pixel(hwnd, lparam, resize_edge) {
+            return LRESULT(HTCAPTION as isize);
+        }
+    }
+    hit
+}
+
+fn is_top_drag_pixel(hwnd: HWND, lparam: LPARAM, include_outer_edge: bool) -> bool {
+    // Keep the remaining top resize border and both corners available.
+    let mut point = POINT {
+        x: i32::from(lparam.0 as i16),
+        y: i32::from((lparam.0 >> 16) as i16),
+    };
+    let mut frame = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut frame) }.is_ok() && point.y == frame.top {
+        // A maximized window has a hidden outer resize frame. Fullscreen does not.
+        return include_outer_edge;
+    }
+    unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() && point.y == 0
 }
 
 pub fn action(view: &Webview, action: &str) -> tauri::Result<()> {

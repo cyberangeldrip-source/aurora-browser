@@ -37,13 +37,22 @@ function closePageMenu() {
   if (activeSiteRequest?.kind === 'page_menu') finishSiteRequest('cancel');
 }
 
+function repeatPageMenu(x, y) {
+  const request = activeSiteRequest;
+  if (request?.kind !== 'page_menu' || !request.page_background || pageMenu().hidden) return false;
+  request.x = x;
+  request.y = y;
+  renderPageMenu(request.items);
+  return true;
+}
+
 function menuLabel(value) {
   return value.replace(/&&|&/g, match => match === '&&' ? '&' : '');
 }
 
 function renderPageMenu(items, back) {
   const menu = pageMenu();
-  const content = menu.firstElementChild;
+  const content = menu.querySelector('.menu-items');
   const nodes = document.createDocumentFragment();
   if (!back && activeSiteRequest?.link) {
     for (const [label, action] of [
@@ -93,7 +102,7 @@ function renderPageMenu(items, back) {
 function positionPageMenu() {
   if (activeSiteRequest?.kind !== 'page_menu') return;
   const menu = pageMenu();
-  const desiredHeight = Math.min(menu.firstElementChild.scrollHeight + 2, innerHeight - 16);
+  const desiredHeight = Math.min(menu.querySelector('.menu-items').scrollHeight + 2, innerHeight - 16);
   const top = innerHeight <= chrome.offsetHeight ? activeSiteRequest.y
     : Math.max(8, Math.min(activeSiteRequest.y, innerHeight - desiredHeight - 8));
   menu.style.setProperty('--menu-top', top + 'px');

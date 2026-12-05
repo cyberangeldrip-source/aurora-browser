@@ -132,6 +132,7 @@ enum Content {
         y: f64,
         items: Vec<MenuRow>,
         link: bool,
+        page_background: bool,
     },
 }
 
@@ -733,57 +734,70 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, tab: u32) {
         }
 
         let handle = app.clone();
-        if let Ok(context) = view.cast::<ICoreWebView2_11>() {
-            let _ = context.add_ContextMenuRequested(
-                &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
-                    let Some(args) = args else { return Ok(()) };
-                    if active_tab(&handle) != tab {
-                        return Ok(());
-                    }
-                    let Ok(mut items) = menu_rows(&args.MenuItems()?, 0, &mut 1024) else {
-                        return Ok(());
-                    };
-                    if items.is_empty() {
-                        return Ok(());
-                    }
-                    let target = args.ContextMenuTarget()?;
-                    let mut has_link = BOOL::default();
-                    target.HasLinkUri(&mut has_link)?;
-                    let link = has_link
-                        .as_bool()
-                        .then(|| read_string(|out| target.LinkUri(out)).ok())
-                        .flatten()
-                        .filter(|value| url::Url::parse(value).is_ok_and(|url| urls::is_web(&url)));
-                    if link.is_some() {
-                        items.retain(|item| item.name != "openLinkInNewWindow");
-                    }
-                    let mut point = POINT::default();
-                    args.Location(&mut point)?;
-                    let strip = layout::metrics(&handle).map_or(0.0, |(_, _, strip, _)| strip);
-                    let ratio = handle
-                        .get_window("main")
-                        .and_then(|window| window.scale_factor().ok())
-                        .unwrap_or(1.0);
-                    let deferral = args.GetDeferral()?;
-                    let _ = args.SetHandled(true);
-                    cancel_page_menu(&handle);
-                    let content = Content::PageMenu {
-                        x: f64::from(point.x) / ratio,
-                        y: f64::from(point.y) / ratio + strip,
-                        items,
-                        link: link.is_some(),
-                    };
-                    enqueue(
-                        &handle,
-                        tab,
-                        content,
-                        Native::PageMenu(args, link),
-                        deferral,
-                    );
-                    Ok(())
-                })),
-                &mut 0,
-            );
+        let context_installed = view.cast::<ICoreWebView2_11>().is_ok_and(|context| {
+            context
+                .add_ContextMenuRequested(
+                    &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        // Claim the event before reading its target or menu entries.
+                        args.SetHandled(true)?;
+                        if active_tab(&handle) != tab {
+                            return Ok(());
+                        }
+                        let Ok(mut items) = menu_rows(&args.MenuItems()?, 0, &mut 1024) else {
+                            return Ok(());
+                        };
+                        if items.is_empty() {
+                            return Ok(());
+                        }
+                        let target = args.ContextMenuTarget()?;
+                        let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND::default();
+                        target.Kind(&mut kind)?;
+                        let mut has_link = BOOL::default();
+                        target.HasLinkUri(&mut has_link)?;
+                        let link = has_link
+                            .as_bool()
+                            .then(|| read_string(|out| target.LinkUri(out)).ok())
+                            .flatten()
+                            .filter(|value| {
+                                url::Url::parse(value).is_ok_and(|url| urls::is_web(&url))
+                            });
+                        if link.is_some() {
+                            items.retain(|item| item.name != "openLinkInNewWindow");
+                        }
+                        let mut point = POINT::default();
+                        args.Location(&mut point)?;
+                        let strip = layout::metrics(&handle).map_or(0.0, |(_, _, strip, _)| strip);
+                        let ratio = handle
+                            .get_window("main")
+                            .and_then(|window| window.scale_factor().ok())
+                            .unwrap_or(1.0);
+                        let deferral = args.GetDeferral()?;
+                        cancel_page_menu(&handle);
+                        let content = Content::PageMenu {
+                            x: f64::from(point.x) / ratio,
+                            y: f64::from(point.y) / ratio + strip,
+                            items,
+                            link: link.is_some(),
+                            page_background: kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE,
+                        };
+                        enqueue(
+                            &handle,
+                            tab,
+                            content,
+                            Native::PageMenu(args, link),
+                            deferral,
+                        );
+                        Ok(())
+                    })),
+                    &mut 0,
+                )
+                .is_ok()
+        });
+        if !context_installed {
+            if let Ok(settings) = view.Settings() {
+                let _ = settings.SetAreDefaultContextMenusEnabled(false);
+            }
         }
     }
 }

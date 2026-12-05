@@ -43,7 +43,22 @@ pub mod layout {
     pub struct ActiveView(Mutex<Option<String>>);
 
     #[derive(Default)]
-    pub struct ChromeBounds(Mutex<Option<(f64, f64)>>);
+    pub struct ChromeBounds(Mutex<Option<(f64, f64, f64)>>);
+
+    pub struct NativeDragEdge;
+
+    pub fn chrome_top(window: &tauri::Window, strip: f64) -> tauri::Result<f64> {
+        // A maximized window's resize frame is offscreen. Leave the first
+        // physical pixel of the client area to Windows, above the WebView.
+        if strip > 0.0
+            && window.try_state::<NativeDragEdge>().is_some()
+            && window.is_maximized()?
+            && !window.is_fullscreen()?
+        {
+            return Ok(1.0 / window.scale_factor()?);
+        }
+        Ok(0.0)
+    }
 
     pub fn metrics(app: &AppHandle) -> tauri::Result<(f64, f64, f64, f64)> {
         let state = app.state::<AppState>();
@@ -138,14 +153,15 @@ pub mod layout {
                 }
                 return Ok(());
             }
-            let bounds = (width.max(1.0), strip + overlay);
+            let top = chrome_top(&ui.window(), strip)?;
+            let bounds = (width.max(1.0), (strip + overlay - top).max(1.0), top);
             #[cfg(windows)]
             if overlay > 0.0 && (_restack || previous != Some(bounds)) {
                 crate::windows::raise(&ui);
             }
             if previous != Some(bounds) {
                 ui.set_bounds(Rect {
-                    position: LogicalPosition::new(0.0, 0.0).into(),
+                    position: LogicalPosition::new(0.0, bounds.2).into(),
                     size: LogicalSize::new(bounds.0, bounds.1).into(),
                 })?;
                 if previous.is_none() {
@@ -322,20 +338,35 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
                 });
             }
             let window = builder.build()?;
+            #[cfg(windows)]
+            match crate::windows::install_top_drag_edge(&window) {
+                Ok(()) => {
+                    app.manage(layout::NativeDragEdge);
+                }
+                Err(error) => {
+                    eprintln!("Aurora: не удалось настроить верхнюю границу окна: {error}");
+                }
+            }
             layout::set_theme(app.handle());
             let (width, _, strip, overlay) = layout::metrics(app.handle())?;
-            let _ui = window.add_child(
+            let top = layout::chrome_top(&window, strip)?;
+            let mut chrome =
                 tauri::webview::WebviewBuilder::new("ui", WebviewUrl::App("strip.html".into()))
                     .accept_first_mouse(true)
                     .data_directory(chrome_profile)
                     .transparent(true)
                     .on_navigation(urls::is_chrome)
-                    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny),
-                tauri::LogicalPosition::new(0.0, 0.0),
-                tauri::LogicalSize::new(width, strip + overlay),
+                    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+            if app.try_state::<layout::NativeDragEdge>().is_some() {
+                chrome = chrome.initialization_script("window.__AURORA_NATIVE_DRAG_EDGE__ = true;");
+            }
+            let _ui = window.add_child(
+                chrome,
+                tauri::LogicalPosition::new(0.0, top),
+                tauri::LogicalSize::new(width, (strip + overlay - top).max(1.0)),
             )?;
             #[cfg(windows)]
-            crate::windows::install_chrome_downloads(&_ui);
+            crate::windows::install_chrome(&_ui);
 
             let handle = app.handle().clone();
             let sizing_window = window.clone();
