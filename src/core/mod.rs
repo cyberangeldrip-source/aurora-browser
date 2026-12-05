@@ -5,5 +5,6 @@ pub mod bundled;
 mod history_db;
 pub mod model;
 pub mod plugins;
+pub mod protection;
 pub mod store;
 pub mod urls;

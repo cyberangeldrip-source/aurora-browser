@@ -126,7 +126,35 @@ pub fn handle(app: &AppHandle, webview: &str, request: Request<Vec<u8>>) -> Resp
         );
         return icon;
     }
+    let private = webview
+        .strip_prefix("tab-")
+        .and_then(|id| id.parse().ok())
+        .is_some_and(|id| crate::browser::is_private(app, id));
     match path {
+        "res/protection-stats" if !private => {
+            let state = app.state::<AppState>();
+            let mut result = json(
+                StatusCode::OK,
+                serde_json::json!({
+                    "visible": cfg!(windows) && state.store_guard().settings.show_protection_stats,
+                    "stats": state.protection_stats(),
+                }),
+            );
+            result.headers_mut().insert(
+                "Cross-Origin-Resource-Policy",
+                "same-origin".parse().unwrap(),
+            );
+            result
+        }
+        "res/protection-stats" => json(StatusCode::FORBIDDEN, serde_json::json!({})),
+        "res/filter-standard-license" => asset(
+            "text/plain; charset=utf-8",
+            include_bytes!("../../filters/standard.LICENSE"),
+        ),
+        "res/filter-strict-license" => asset(
+            "text/plain; charset=utf-8",
+            include_bytes!("../../filters/strict.LICENSE"),
+        ),
         "favicon" | "favicon.ico" => asset("image/png", include_bytes!("../../icons/32x32.png")),
         "brand" => asset("image/png", include_bytes!("../../icons/128x128.png")),
         "res/content.css" => asset(
@@ -230,10 +258,12 @@ pub fn handle(app: &AppHandle, webview: &str, request: Request<Vec<u8>>) -> Resp
                 history,
                 history_page,
                 token: &state.session_token,
-                private: webview
-                    .strip_prefix("tab-")
-                    .and_then(|id| id.parse().ok())
-                    .is_some_and(|id| crate::browser::is_private(app, id)),
+                private,
+                protection: if private {
+                    Default::default()
+                } else {
+                    state.protection_stats()
+                },
                 enabled,
                 total,
             };

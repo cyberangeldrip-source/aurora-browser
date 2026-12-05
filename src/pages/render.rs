@@ -12,6 +12,7 @@ pub struct PageData<'a> {
     pub private: bool,
     pub enabled: usize,
     pub total: usize,
+    pub protection: crate::core::protection::Stats,
 }
 
 #[derive(Default)]
@@ -128,6 +129,18 @@ fn home(data: &PageData<'_>) -> String {
     <div class="section-head"><h2>Избранное</h2><a href="{base}/history">История {ARROW_ICON}</a></div>
     <div class="shortcuts">{cards}{empty}</div>
   </section>
+  <section class="protection-stats" aria-labelledby="protection-title" {stats_hidden}>
+    <header>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 4.5 6v5c0 4.4 3.1 8 7.5 10 4.4-2 7.5-5.6 7.5-10V6L12 3Z"/><path d="m8.6 12 2.2 2.2 4.6-4.8"/></svg>
+      <h2 id="protection-title">Защита Aurora</h2>
+    </header>
+    <dl>
+      <div><dt>Реклама и трекеры</dt><dd id="protection-count">{count}</dd></div>
+      <div><dt>Трафик сэкономлен</dt><dd id="protection-bytes">{bytes} Б</dd></div>
+      <div><dt>Время сэкономлено</dt><dd id="protection-time">{seconds} с</dd></div>
+    </dl>
+    <p>Трафик и время рассчитаны приблизительно.</p>
+  </section>
 </main>"#,
         base = urls::url_base(),
         wallpaper = format_args!(
@@ -136,6 +149,14 @@ fn home(data: &PageData<'_>) -> String {
             urls::url_base()
         ),
         search = search_form(data),
+        stats_hidden = if data.settings.show_protection_stats && cfg!(windows) {
+            ""
+        } else {
+            "hidden"
+        },
+        count = data.protection.blocked,
+        bytes = data.protection.bytes,
+        seconds = data.protection.milliseconds / 1000,
         empty = if cards.is_empty() {
             "<p class='muted'>Добавьте сайт в закладки кнопкой со звездой у адресной строки.</p>"
         } else {
@@ -320,6 +341,7 @@ mod tests {
             private: false,
             enabled: 0,
             total: 3,
+            protection: Default::default(),
         };
         let (_, html) = render("home", &[], data);
         assert!(html.contains("/res/favorite/1"));

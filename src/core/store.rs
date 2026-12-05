@@ -11,6 +11,7 @@ use crate::core::model::{
     BackupTab, Bookmark, HistoryEntry, Settings, Tab, TabGroup, TabGroupEdit, TabsState,
 };
 use crate::core::plugins::PluginManager;
+use crate::core::protection::Stats;
 use crate::core::urls;
 use crate::downloads::{Download, Downloads};
 
@@ -29,6 +30,7 @@ enum SaveJob {
     Visit(HistoryEntry, Option<(u64, u64)>),
     Bookmarks(Vec<Bookmark>),
     Downloads(Vec<Download>),
+    Protection(Stats),
     Flush(Sender<Result<(), String>>),
 }
 
@@ -143,6 +145,7 @@ fn saver_loop(dir: PathBuf, rx: Receiver<SaveJob>, mut db: rusqlite::Connection)
     let mut history = Vec::new();
     let mut bookmarks = None;
     let mut downloads = None;
+    let mut protection = None;
     let mut history_needs_backup = true;
     while let Ok(first) = rx.recv() {
         let mut flushes = Vec::new();
@@ -159,6 +162,7 @@ fn saver_loop(dir: PathBuf, rx: Receiver<SaveJob>, mut db: rusqlite::Connection)
                 job @ SaveJob::Visit(_, _) => history.push(job),
                 SaveJob::Bookmarks(value) => bookmarks = Some(value),
                 SaveJob::Downloads(value) => downloads = Some(value),
+                SaveJob::Protection(value) => protection = Some(value),
                 SaveJob::Flush(reply) => flushes.push(reply),
             }
         }
@@ -202,6 +206,7 @@ fn saver_loop(dir: PathBuf, rx: Receiver<SaveJob>, mut db: rusqlite::Connection)
         }
         save_snapshot(&dir, "bookmarks.json", &mut bookmarks, &mut errors);
         save_snapshot(&dir, "downloads.json", &mut downloads, &mut errors);
+        save_snapshot(&dir, "protection.json", &mut protection, &mut errors);
         let result = if errors.is_empty() {
             Ok(())
         } else {
@@ -912,6 +917,7 @@ pub struct AppState {
     pub store: Mutex<Store>,
     pub plugins: Mutex<PluginManager>,
     downloads: Mutex<Downloads>,
+    protection: Mutex<Stats>,
     pub session_token: String,
     pub ui_overlay: AtomicU32,
     pub media_fullscreen: AtomicU32,
@@ -956,6 +962,9 @@ impl AppState {
             load_profile_json(&data_dir.join("downloads.json"), &mut recovery_notices)?
                 .unwrap_or_default(),
         );
+        let protection =
+            load_profile_json(&data_dir.join("protection.json"), &mut recovery_notices)?
+                .unwrap_or_default();
         if imported_legacy {
             if let Err(error) = fs::remove_file(&legacy) {
                 eprintln!("Aurora: не удалось удалить прежний файл истории: {error}");
@@ -981,6 +990,7 @@ impl AppState {
             store: Mutex::new(store),
             plugins: Mutex::new(plugins),
             downloads: Mutex::new(downloads),
+            protection: Mutex::new(protection),
             session_token,
             ui_overlay: AtomicU32::new(0),
             media_fullscreen: AtomicU32::new(0),
@@ -1073,6 +1083,24 @@ impl AppState {
             .send(SaveJob::Downloads(self.downloads_guard().persisted()));
     }
 
+    pub fn protection_stats(&self) -> Stats {
+        *self
+            .protection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn record_block(&self, bytes: u64) {
+        let mut stats = self
+            .protection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        stats.record(bytes);
+        if stats.blocked % 16 == 1 {
+            let _ = self.saver.send(SaveJob::Protection(*stats));
+        }
+    }
+
     pub fn flush_saves(&self) -> Result<(), String> {
         let (reply, done) = channel();
         self.saver
@@ -1091,6 +1119,9 @@ impl AppState {
             self.save_bookmarks(&store);
         }
         self.save_downloads();
+        let _ = self
+            .saver
+            .send(SaveJob::Protection(self.protection_stats()));
         self.flush_saves()
     }
 }

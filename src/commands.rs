@@ -300,6 +300,14 @@ pub fn ui_state(app: AppHandle) -> Value {
             )
             .collect()
     };
+    let protection_site = url::Url::parse(url).ok().and_then(|url| {
+        crate::core::protection::site_key(&url).map(|site| {
+            (
+                site.to_owned(),
+                store.settings.protection_sites.get(site).copied(),
+            )
+        })
+    });
     json!({
         "settings": store.settings,
         "tabs": tabs,
@@ -307,6 +315,7 @@ pub fn ui_state(app: AppHandle) -> Value {
         "private": private,
         "mediaFullscreen": state.media_fullscreen.load(Relaxed) != 0,
         "currentUrl": url,
+        "protectionSite": protection_site,
         "loading": tab.is_some_and(|tab| tab.loading),
         "failed": tab.is_some_and(|tab| tab.failed),
         "problem": tab.and_then(|tab| tab.problem),
@@ -334,11 +343,15 @@ pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
     let state = app.state::<AppState>();
     let (update_page, update_layout, update_theme, update_wallpaper) = {
         let mut store = state.store_guard();
+        settings
+            .protection_sites
+            .clone_from(&store.settings.protection_sites);
         let new_theme = settings.theme != store.settings.theme;
         let animations_changed = settings.animations != store.settings.animations;
         let update_wallpaper =
             animations_changed || settings.animated_wallpaper != store.settings.animated_wallpaper;
         let update_page = new_theme
+            || settings.show_protection_stats != store.settings.show_protection_stats
             || settings.accent != store.settings.accent
             || animations_changed
             || settings.search_engine != store.settings.search_engine;
@@ -381,6 +394,33 @@ pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
         browser::refresh_internal(&app);
     }
     settings
+}
+
+#[tauri::command]
+pub fn set_site_protection(
+    app: AppHandle,
+    id: u32,
+    address: String,
+    mode: Option<crate::core::protection::Mode>,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut store = state.store_guard();
+    let tab = store
+        .active()
+        .filter(|tab| tab.id == id && tab.url == address && !tab.private)
+        .ok_or("Сайт уже сменился или открыт в приватной вкладке")?;
+    let url = url::Url::parse(&tab.url).map_err(|error| error.to_string())?;
+    let key =
+        crate::core::protection::site_key(&url).ok_or("Для этой страницы нет настройки защиты")?;
+    if let Some(mode) = mode {
+        store.settings.protection_sites.insert(key.to_owned(), mode);
+    } else {
+        store.settings.protection_sites.remove(key);
+    }
+    state.save_settings(&store);
+    drop(store);
+    browser::sync(&app);
+    Ok(())
 }
 
 #[tauri::command]

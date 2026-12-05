@@ -216,6 +216,25 @@ async function openSiteControls() {
   const revision = ++siteControlsRevision;
   const tab = state.activeTabId;
   const url = state.currentUrl;
+  const protection = $('site-protection-mode');
+  $('site-protection-row').hidden = !state.protectionSite || state.private;
+  protection.value = state.protectionSite?.[1] ?? '';
+  protection.disabled = false;
+  protection.onchange = async () => {
+    const previous = state.protectionSite?.[1] ?? '';
+    protection.disabled = true;
+    try {
+      await core.invoke('set_site_protection', { id: tab, address: url, mode: protection.value || null });
+      if (revision === siteControlsRevision) status.textContent = 'Уровень сохранён. Обновите страницу для применения.';
+    } catch (error) {
+      if (revision === siteControlsRevision) {
+        protection.value = previous;
+        status.textContent = String(error);
+      }
+    } finally {
+      if (revision === siteControlsRevision) protection.disabled = false;
+    }
+  };
   rows.replaceChildren();
   $('site-logins-button').hidden = !isWindows || state.private || !url.startsWith('https://');
   $('site-logins-button').setAttribute('aria-expanded', 'false');

@@ -11,6 +11,9 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub protection_mode: super::protection::Mode,
+    pub protection_sites: std::collections::BTreeMap<String, super::protection::Mode>,
+    pub show_protection_stats: bool,
     /// "dark" | "light" | "system"
     pub theme: String,
     /// HEX-цвет акцента, например "#7C5CFF"
@@ -45,6 +48,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            protection_mode: super::protection::Mode::Standard,
+            protection_sites: Default::default(),
+            show_protection_stats: true,
             theme: "dark".into(),
             accent: "#7C5CFF".into(),
             glass_opacity: 0.16,

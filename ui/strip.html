@@ -117,6 +117,13 @@
     <div class="menu-items site-controls-body">
       <p class="site-origin" id="site-controls-origin" dir="ltr"></p>
       <p class="muted" id="site-controls-status" role="status"></p>
+      <label id="site-protection-row" class="site-control-row" hidden>
+        <span>Реклама и трекеры</span>
+        <select id="site-protection-mode">
+          <option value="">По умолчанию</option><option value="standard">Стандартная</option>
+          <option value="strict">Строгая</option><option value="off">Выключена</option>
+        </select>
+      </label>
       <div id="site-controls-list"></div>
       <button type="button" class="pill" id="site-logins-button" aria-expanded="false" aria-controls="site-logins" hidden>Сохранённые входы</button>
       <div id="site-logins" class="collection" hidden>
@@ -237,6 +244,7 @@
               <label class="setting-row" for="blur-strength"><span>Размытие</span><input type="range" id="blur-strength" data-setting="blur_strength" min="4" max="64" step="1"></label>
               <label class="setting-row" for="animations"><span>Анимации</span><input type="checkbox" class="switch" id="animations" data-setting="animations"></label>
               <label class="setting-row" for="tab-previews"><span>Предпросмотр вкладок</span><input type="checkbox" class="switch" id="tab-previews" data-setting="tab_previews"></label>
+              <label class="setting-row" for="show-protection-stats"><span>Статистика защиты на главной</span><input type="checkbox" class="switch" id="show-protection-stats" data-setting="show_protection_stats"></label>
               <label class="setting-row" for="animated-wallpaper"><span>Живой фон новой вкладки</span><input type="checkbox" class="switch" id="animated-wallpaper" data-setting="animated_wallpaper"></label>
               <label class="setting-row" for="ui-scale"><span>Масштаб интерфейса</span><input type="range" id="ui-scale" data-setting="ui_scale" min=".85" max="1.15" step=".05"></label>
               <label class="setting-row" for="compact"><span>Компактная панель</span><input type="checkbox" class="switch" id="compact" data-setting="compact"></label>
@@ -249,6 +257,10 @@
               <label class="setting-row" for="homepage"><span>Домашняя страница</span><input type="text" id="homepage" data-setting="homepage" placeholder="aurora://home" spellcheck="false"></label>
               <label class="setting-row" for="restore-session"><span>Открывать вкладки прошлого сеанса</span><input type="checkbox" class="switch" id="restore-session" data-setting="restore_session"></label>
               <label class="setting-row" for="record-history"><span>Записывать историю посещений</span><input type="checkbox" class="switch" id="record-history" data-setting="record_history"></label>
+              <label class="setting-row" for="protection-mode"><span>Блокировка рекламы и трекеров</span><select id="protection-mode" data-setting="protection_mode">
+                <option value="standard">Стандартная</option><option value="strict">Строгая</option><option value="off">Выключена</option>
+              </select></label>
+              <p class="muted">Стандартная защита блокирует известные сторонние источники. Строгая использует расширенный список и проверяет источники самого сайта.</p>
               <label class="setting-row" for="retention"><span>Хранить историю</span><select id="retention" data-setting="history_retention_days" data-number><option value="7">7 дней</option><option value="30">30 дней</option><option value="90">90 дней</option><option value="0">Бессрочно</option></select></label>
             </div>
             <h2>Данные</h2>

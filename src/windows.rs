@@ -152,6 +152,9 @@ unsafe fn attach_events(
     muted: bool,
 ) -> windows::core::Result<()> {
     let view = controller.CoreWebView2()?;
+    if let Err(error) = crate::windows_protection::attach(&view, app, id) {
+        eprintln!("Aurora: блокировка запросов недоступна для вкладки {id}: {error}");
+    }
     if muted {
         if let Ok(audio) = view.cast::<ICoreWebView2_8>() {
             let _ = audio.SetIsMuted(true);

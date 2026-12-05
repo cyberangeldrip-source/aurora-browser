@@ -27,6 +27,8 @@ mod windows;
 mod windows_dialog;
 #[cfg(windows)]
 mod windows_extensions;
+#[cfg(windows)]
+mod windows_protection;
 
 use tauri::utils::config::WindowEffectsConfig;
 use tauri::utils::{WindowEffect, WindowEffectState};
@@ -202,6 +204,7 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
         commands::reopen_tab,
         commands::ui_state,
         commands::save_settings,
+        commands::set_site_protection,
         onboarding::finish_onboarding,
         commands::set_ui_overlay,
         commands::glass_frame,
@@ -307,6 +310,8 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
             }
             let chrome_profile = state.data_dir.join("Chrome");
             app.manage(state);
+            #[cfg(windows)]
+            tauri::async_runtime::spawn_blocking(crate::core::protection::warm_lists);
             app.manage(migration::ChosenSources::default());
             app.manage(profile);
             app.manage(layout::ActiveView::default());

@@ -483,6 +483,9 @@ pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<(), String> {
     let _ = layout::relayout(app);
     #[cfg(windows)]
     crate::tab_previews::schedule(app, id);
+    if urls::internal_path(&tab.url).is_some_and(|page| matches!(page.as_str(), "" | "home")) {
+        let _ = view.eval("document.dispatchEvent(new Event('aurora-protection-changed'))");
+    }
     if focus {
         let _ = view.set_focus();
     }

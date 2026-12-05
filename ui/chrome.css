@@ -342,6 +342,7 @@ body.tab-dragging, body.tab-dragging #chrome * { cursor: grabbing !important; }
 #site-logins-button, #site-logins { margin-block: 4px 8px; }
 .site-control-row { display: flex; align-items: center; justify-content: space-between; gap: 9px; min-height: 39px; padding: 5px 0; border-top: 1px solid var(--edge-faint); }
 .site-control-row select { flex: 0 0 114px; }
+#site-protection-mode { flex-basis: 138px; }
 #site-logins-button { width: auto; min-height: 34px; padding-inline: 10px; }
 #site-login-accounts .item-text { overflow-wrap: anywhere; }
 #downloads { width: min(390px, calc(100vw - 24px)); }

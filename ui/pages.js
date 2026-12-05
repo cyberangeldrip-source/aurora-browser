@@ -16,6 +16,31 @@ if (document.documentElement.dataset.theme === 'system') {
 }
 
 const startSearch = document.getElementById('start-search');
+const protectionPanel = document.querySelector('.protection-stats');
+if (protectionPanel) {
+  const integer = new Intl.NumberFormat('ru');
+  const decimal = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 });
+  let revision = 0;
+  async function updateProtectionStats() {
+    const current = ++revision;
+    try {
+      const response = await fetch('/res/protection-stats');
+      if (!response.ok) return;
+      const { visible, stats } = await response.json();
+      if (current !== revision) return;
+      protectionPanel.hidden = !visible;
+      document.getElementById('protection-count').textContent = integer.format(stats.blocked);
+      const unit = stats.bytes >= 1e9 ? [1e9, 'ГБ'] : stats.bytes >= 1e6 ? [1e6, 'МБ'] : stats.bytes >= 1e3 ? [1e3, 'КБ'] : [1, 'Б'];
+      document.getElementById('protection-bytes').textContent = decimal.format(stats.bytes / unit[0]) + ' ' + unit[1];
+      const seconds = Math.floor(stats.milliseconds / 1000);
+      document.getElementById('protection-time').textContent = seconds >= 3600
+        ? decimal.format(seconds / 3600) + ' ч' : seconds >= 60 ? integer.format(Math.floor(seconds / 60)) + ' мин' : integer.format(seconds) + ' с';
+    } catch {}
+  }
+  updateProtectionStats();
+  window.addEventListener('focus', updateProtectionStats);
+  document.addEventListener('aurora-protection-changed', updateProtectionStats);
+}
 if (startSearch) {
   const query = document.getElementById('query');
   const error = document.getElementById('search-error');
