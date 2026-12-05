@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::core::history_db;
 use crate::core::model::{
-    Bookmark, HistoryEntry, Settings, Tab, TabGroup, TabGroupEdit, TabsState,
+    BackupTab, Bookmark, HistoryEntry, Settings, Tab, TabGroup, TabGroupEdit, TabsState,
 };
 use crate::core::plugins::PluginManager;
 use crate::core::urls;
@@ -24,11 +24,12 @@ pub fn now_secs() -> u64 {
 enum SaveJob {
     Settings(Settings),
     Tabs(TabsState),
+    RecentlyClosed(Vec<Tab>),
     History(Vec<HistoryEntry>),
     Visit(HistoryEntry, Option<(u64, u64)>),
     Bookmarks(Vec<Bookmark>),
     Downloads(Vec<Download>),
-    Flush(Sender<()>),
+    Flush(Sender<Result<(), String>>),
 }
 
 pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
@@ -37,86 +38,207 @@ pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
         .ok_or(io::ErrorKind::InvalidInput)?
         .to_string_lossy();
     let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    {
+    let result = (|| {
         let mut file = File::create(&temp)?;
         file.write_all(data)?;
         file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
     }
-    fs::rename(temp, path)
+    result
 }
 
-fn write_json(dir: &Path, name: &str, value: impl serde::Serialize) {
-    let result = serde_json::to_vec(&value)
-        .map_err(io::Error::other)
-        .and_then(|bytes| write_file(&dir.join(name), &bytes));
-    if let Err(error) = result {
-        eprintln!("Aurora: {name}: {error}");
+fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("{}: {error}", path.display()),
+        )),
+    }
+}
+
+fn load_profile_json<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    notices: &mut Vec<String>,
+) -> io::Result<Option<T>> {
+    let current = read_optional(path)?;
+    if let Some(value) = current
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+    {
+        return Ok(Some(value));
+    }
+    let backup = read_optional(&path.with_extension("json.bak"))?;
+    let recovered = backup
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<T>(bytes).ok());
+    if current.is_some() {
+        let mut random = [0; 8];
+        getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
+        let damaged =
+            path.with_extension(format!("json.{:016x}.damaged", u64::from_le_bytes(random)));
+        fs::copy(path, &damaged)?;
+        if recovered.is_none() {
+            fs::remove_file(path)?;
+            notices.push(format!(
+                "Повреждённый файл сохранён отдельно: {}",
+                damaged.display()
+            ));
+        }
+    }
+    if let (Some(bytes), Some(_)) = (backup, &recovered) {
+        write_file(path, &bytes)?;
+        if let Some(name) = path.file_name() {
+            notices.push(format!(
+                "Из резервной копии восстановлен {}",
+                name.to_string_lossy()
+            ));
+        }
+    }
+    Ok(recovered)
+}
+
+fn save_snapshot<T: serde::Serialize + serde::de::DeserializeOwned>(
+    dir: &Path,
+    name: &str,
+    pending: &mut Option<T>,
+    errors: &mut Vec<String>,
+) {
+    let Some(value) = pending.as_ref() else {
+        return;
+    };
+    let path = dir.join(name);
+    let result = (|| {
+        let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+        if let Some(previous) = read_optional(&path)? {
+            if previous == bytes {
+                return Ok(());
+            }
+            if serde_json::from_slice::<T>(&previous).is_ok() {
+                write_file(&path.with_extension("json.bak"), &previous)?;
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Файл профиля повреждён. Перезапустите Aurora для восстановления.",
+                ));
+            }
+        }
+        write_file(&path, &bytes)
+    })();
+    match result {
+        Ok(()) => *pending = None,
+        Err(error) => errors.push(format!("{name}: {error}")),
     }
 }
 
 fn saver_loop(dir: PathBuf, rx: Receiver<SaveJob>, mut db: rusqlite::Connection) {
+    let mut settings = None;
+    let mut tabs = None;
+    let mut recently_closed = None;
+    let mut history = Vec::new();
+    let mut bookmarks = None;
+    let mut downloads = None;
+    let mut history_needs_backup = true;
     while let Ok(first) = rx.recv() {
-        let mut settings = None;
-        let mut tabs = None;
-        let mut history = Vec::new();
-        let mut bookmarks = None;
-        let mut downloads = None;
         let mut flushes = Vec::new();
-        for job in std::iter::once(first).chain(rx.try_iter()) {
+        let mut errors = Vec::new();
+        for job in std::iter::once(first).chain(rx.try_iter().take(511)) {
             match job {
                 SaveJob::Settings(value) => settings = Some(value),
                 SaveJob::Tabs(value) => tabs = Some(value),
-                job @ (SaveJob::History(_) | SaveJob::Visit(_, _)) => history.push(job),
+                SaveJob::RecentlyClosed(value) => recently_closed = Some(value),
+                job @ SaveJob::History(_) => {
+                    history.clear();
+                    history.push(job);
+                }
+                job @ SaveJob::Visit(_, _) => history.push(job),
                 SaveJob::Bookmarks(value) => bookmarks = Some(value),
                 SaveJob::Downloads(value) => downloads = Some(value),
                 SaveJob::Flush(reply) => flushes.push(reply),
             }
         }
-        if let Some(value) = settings {
-            write_json(&dir, "settings.json", value);
-        }
-        if let Some(value) = tabs {
-            write_json(&dir, "tabs.json", value);
-        }
-        if !history.is_empty() {
-            let saved = (|| -> rusqlite::Result<()> {
-                let transaction = db.transaction()?;
-                for job in &history {
-                    match job {
-                        SaveJob::History(entries) => {
-                            transaction.execute("DELETE FROM visits", [])?;
-                            for entry in entries {
-                                history_db::write_visit(&transaction, entry)?;
-                            }
-                        }
-                        SaveJob::Visit(entry, oldest) => {
-                            history_db::write_visit(&transaction, entry)?;
-                            if let Some((ts, id)) = oldest {
-                                transaction.execute(
-                                    "DELETE FROM visits WHERE (ts,id) < (?1,?2)",
-                                    rusqlite::params![ts, id],
-                                )?;
-                            }
-                        }
-                        _ => unreachable!(),
-                    }
+        save_snapshot(&dir, "settings.json", &mut settings, &mut errors);
+        save_snapshot(&dir, "tabs.json", &mut tabs, &mut errors);
+        if let Some(closed) = recently_closed.as_ref() {
+            let result = (|| {
+                let path = dir.join("closed-tabs.json");
+                let bytes = serde_json::to_vec(closed).map_err(io::Error::other)?;
+                if read_optional(&path)?.as_deref() != Some(&bytes) {
+                    write_file(&path, &bytes)?;
                 }
-                transaction.commit()
+                Ok::<_, io::Error>(())
             })();
-            if let Err(error) = saved {
-                eprintln!("Aurora: history: {error}");
+            match result {
+                Ok(()) => recently_closed = None,
+                Err(error) => errors.push(format!("closed-tabs.json: {error}")),
             }
         }
-        if let Some(value) = bookmarks {
-            write_json(&dir, "bookmarks.json", value);
+        if !history.is_empty() {
+            let saved = (|| -> io::Result<()> {
+                if matches!(history.first(), Some(SaveJob::History(_))) {
+                    // A previous snapshot must never restore explicitly deleted visits.
+                    history_db::invalidate_backup(&dir)?;
+                }
+                save_history_batch(&mut db, &history).map_err(io::Error::other)
+            })();
+            match saved {
+                Ok(()) => {
+                    history.clear();
+                    history_needs_backup = true;
+                }
+                Err(error) => errors.push(format!("История: {error}")),
+            }
         }
-        if let Some(value) = downloads {
-            write_json(&dir, "downloads.json", value);
+        if !flushes.is_empty() && history.is_empty() && history_needs_backup {
+            match history_db::backup(&db, &dir) {
+                Ok(()) => history_needs_backup = false,
+                Err(error) => errors.push(format!("Резервная копия истории: {error}")),
+            }
+        }
+        save_snapshot(&dir, "bookmarks.json", &mut bookmarks, &mut errors);
+        save_snapshot(&dir, "downloads.json", &mut downloads, &mut errors);
+        let result = if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(". "))
+        };
+        if let Err(error) = &result {
+            eprintln!("Aurora: {error}");
         }
         for reply in flushes {
-            let _ = reply.send(());
+            let _ = reply.send(result.clone());
         }
     }
+}
+
+fn save_history_batch(db: &mut rusqlite::Connection, history: &[SaveJob]) -> rusqlite::Result<()> {
+    let transaction = db.transaction()?;
+    for job in history {
+        match job {
+            SaveJob::History(entries) => {
+                transaction.execute("DELETE FROM visits", [])?;
+                for entry in entries {
+                    history_db::write_visit(&transaction, entry)?;
+                }
+            }
+            SaveJob::Visit(entry, oldest) => {
+                history_db::write_visit(&transaction, entry)?;
+                if let Some((ts, id)) = oldest {
+                    transaction.execute(
+                        "DELETE FROM visits WHERE (ts,id) < (?1,?2)",
+                        rusqlite::params![ts, id],
+                    )?;
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+    transaction.commit()
 }
 
 fn default_bookmarks() -> Vec<Bookmark> {
@@ -147,7 +269,6 @@ pub struct Store {
     pub tabs: TabsState,
     pub history: Vec<HistoryEntry>,
     pub bookmarks: Vec<Bookmark>,
-    recently_closed: Vec<Tab>,
     next_tab_id: u32,
     next_history_id: u64,
     next_bookmark_id: u64,
@@ -191,20 +312,29 @@ fn group_name(input: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
+const RECENTLY_CLOSED_LIMIT: usize = 25;
+
 impl Store {
     fn default_tabs(homepage: &str) -> TabsState {
         TabsState {
             tabs: vec![Tab::new(1, homepage.to_owned())],
             active_id: 1,
+            recently_closed: Vec::new(),
         }
     }
 
-    fn load(dir: &Path, mut history: Vec<HistoryEntry>) -> Self {
-        let mut settings: Settings = load_json(&dir.join("settings.json")).unwrap_or_default();
+    fn load(
+        dir: &Path,
+        mut history: Vec<HistoryEntry>,
+        notices: &mut Vec<String>,
+    ) -> io::Result<Self> {
+        let mut settings: Settings =
+            load_profile_json(&dir.join("settings.json"), notices)?.unwrap_or_default();
         settings.sanitize();
 
+        let saved_tabs = load_profile_json(&dir.join("tabs.json"), notices)?;
         let mut tabs: TabsState = if settings.restore_session {
-            load_json(&dir.join("tabs.json")).unwrap_or_default()
+            saved_tabs.unwrap_or_default()
         } else {
             TabsState::default()
         };
@@ -224,7 +354,10 @@ impl Store {
         }
         tabs.tabs.sort_by_key(|tab| !tab.pinned);
         if tabs.tabs.is_empty() {
-            tabs = Self::default_tabs(&settings.homepage);
+            let defaults = Self::default_tabs(&settings.homepage);
+            tabs.active_id = defaults.active_id;
+            tabs.tabs = defaults.tabs;
+            seen.insert(tabs.active_id);
         }
         if tabs.tabs.iter().all(|tab| tab.id != tabs.active_id) {
             tabs.active_id = tabs.tabs[0].id;
@@ -237,20 +370,32 @@ impl Store {
         }
 
         let bookmarks_file = dir.join("bookmarks.json");
-        let bookmarks = match load_json::<Vec<Bookmark>>(&bookmarks_file) {
-            Some(bookmarks) => bookmarks,
-            None if !bookmarks_file.exists() => default_bookmarks(),
-            None => Vec::new(),
-        };
+        let bookmarks =
+            load_profile_json(&bookmarks_file, notices)?.unwrap_or_else(default_bookmarks);
 
-        let next_tab_id = tabs.tabs.iter().map(|tab| tab.id).max().unwrap_or(0) + 1;
+        if settings.record_history && settings.restore_session {
+            tabs.recently_closed = load_json(&dir.join("closed-tabs.json")).unwrap_or_default();
+            tabs.recently_closed.retain(|tab| {
+                tab.id != 0
+                    && tab.id != u32::MAX
+                    && urls::web_address_without_credentials(&tab.url).is_some()
+                    && seen.insert(tab.id)
+            });
+            let excess = tabs
+                .recently_closed
+                .len()
+                .saturating_sub(RECENTLY_CLOSED_LIMIT);
+            tabs.recently_closed.drain(..excess);
+        } else {
+            tabs.recently_closed.clear();
+        }
+        let next_tab_id = seen.into_iter().max().unwrap_or(0) + 1;
         let next_history_id = history.iter().map(|entry| entry.id).max().unwrap_or(0) + 1;
         let mut store = Self {
             settings,
             tabs,
             history,
             bookmarks: Vec::new(),
-            recently_closed: Vec::new(),
             next_tab_id,
             next_history_id,
             next_bookmark_id: 1,
@@ -258,7 +403,7 @@ impl Store {
         };
         store.replace_bookmarks(bookmarks);
         store.prune_history();
-        store
+        Ok(store)
     }
 
     pub fn active(&self) -> Option<&Tab> {
@@ -370,6 +515,62 @@ impl Store {
         }
         tab.group = group;
         self.tabs.tabs.push(tab);
+    }
+
+    pub fn merge_backup_tabs(&mut self, tabs: Vec<BackupTab>) -> usize {
+        use std::collections::HashMap;
+
+        let mut existing = HashMap::new();
+        let mut groups = HashMap::new();
+        for tab in self.tabs.tabs.iter().filter(|tab| !tab.private) {
+            if let Some(group) = &tab.group {
+                groups
+                    .entry(group.id.clone())
+                    .or_insert_with(|| group.clone());
+            }
+            *existing
+                .entry((
+                    tab.url.clone(),
+                    tab.pinned,
+                    tab.group.as_ref().map(|g| g.id.clone()),
+                ))
+                .or_insert(0_usize) += 1;
+        }
+        let count = self.tabs.tabs.len();
+        for saved in tabs {
+            let Some(url) = urls::web_address_without_credentials(&saved.url) else {
+                continue;
+            };
+            let group = saved.group.filter(|group| {
+                !saved.pinned
+                    && !group.id.is_empty()
+                    && group.id.len() <= 128
+                    && !group.id.chars().any(char::is_control)
+                    && group_name(&group.name).is_ok()
+                    && group.color < 9
+            });
+            let key = (
+                url.clone(),
+                saved.pinned,
+                group.as_ref().map(|group| group.id.clone()),
+            );
+            let duplicates = existing.entry(key).or_default();
+            if *duplicates > 0 {
+                *duplicates -= 1;
+                continue;
+            }
+            let mut tab = self.allocate_tab(url);
+            let title: String = saved.title.trim().chars().take(512).collect();
+            if !title.is_empty() {
+                tab.title = title;
+            }
+            tab.pinned = saved.pinned;
+            tab.muted = saved.muted;
+            tab.group = group.map(|group| groups.entry(group.id.clone()).or_insert(group).clone());
+            self.tabs.tabs.push(tab);
+        }
+        self.tabs.tabs.sort_by_key(|tab| !tab.pinned);
+        self.tabs.tabs.len() - count
     }
 
     pub fn replace_bookmarks(&mut self, mut bookmarks: Vec<Bookmark>) {
@@ -509,7 +710,14 @@ impl Store {
     }
 
     pub fn allocate_tab(&mut self, url: String) -> Tab {
-        while self.tabs.tabs.iter().any(|tab| tab.id == self.next_tab_id) {
+        while self.next_tab_id == u32::MAX
+            || self
+                .tabs
+                .tabs
+                .iter()
+                .chain(&self.tabs.recently_closed)
+                .any(|tab| tab.id == self.next_tab_id)
+        {
             self.next_tab_id = self.next_tab_id.wrapping_add(1).max(1);
         }
         let tab = Tab::new(self.next_tab_id, url);
@@ -535,9 +743,9 @@ impl Store {
         if tab.private {
             return;
         }
-        self.recently_closed.push(tab);
-        if self.recently_closed.len() > 25 {
-            self.recently_closed.remove(0);
+        self.tabs.recently_closed.push(tab);
+        if self.tabs.recently_closed.len() > RECENTLY_CLOSED_LIMIT {
+            self.tabs.recently_closed.remove(0);
         }
     }
 
@@ -637,7 +845,12 @@ impl Store {
             TabGroupEdit::Remove => None,
             TabGroupEdit::Ungroup => {
                 let group = tab.group.as_ref().ok_or("У вкладки нет группы")?.id.clone();
-                for tab in self.tabs.tabs.iter_mut().chain(&mut self.recently_closed) {
+                for tab in self
+                    .tabs
+                    .tabs
+                    .iter_mut()
+                    .chain(&mut self.tabs.recently_closed)
+                {
                     if tab.private == private
                         && tab.group.as_ref().is_some_and(|item| item.id == group)
                     {
@@ -672,7 +885,7 @@ impl Store {
                 tab.group = Some(group.clone());
             }
         }
-        for tab in &mut self.recently_closed {
+        for tab in &mut self.tabs.recently_closed {
             if tab.private == private && tab.group.as_ref().is_some_and(|item| item.id == group.id)
             {
                 tab.group = Some(group.clone());
@@ -680,12 +893,16 @@ impl Store {
         }
     }
 
-    pub fn last_closed(&self) -> Option<&Tab> {
-        self.recently_closed.last()
+    pub fn closed_tab(&self, id: Option<u32>) -> Option<&Tab> {
+        let closed = &self.tabs.recently_closed;
+        id.map_or_else(
+            || closed.last(),
+            |id| closed.iter().find(|tab| tab.id == id),
+        )
     }
 
-    pub fn forget_last_closed(&mut self) {
-        self.recently_closed.pop();
+    pub fn forget_closed(&mut self, id: u32) {
+        self.tabs.recently_closed.retain(|tab| tab.id != id);
     }
 }
 
@@ -699,6 +916,8 @@ pub struct AppState {
     pub ui_overlay: AtomicU32,
     pub media_fullscreen: AtomicU32,
     pub pre_media_fullscreen: AtomicBool,
+    pub closing: AtomicBool,
+    pub recovery_notices: Vec<String>,
     saver: Sender<SaveJob>,
     _profile_lock: File,
 }
@@ -719,27 +938,38 @@ impl AppState {
         let onboarding = crate::onboarding::Onboarding::load(&data_dir)?;
         let legacy = data_dir.join("history.json");
         let mut imported_legacy = false;
-        let db = history_db::open(&data_dir, || {
-            let entries = load_json::<Vec<HistoryEntry>>(&legacy);
-            imported_legacy = entries.is_some();
-            let mut entries = entries.unwrap_or_default();
-            entries.retain(|entry| entry.id < i64::MAX as u64 && entry.ts <= i64::MAX as u64);
-            entries
-        })
-        .map_err(io::Error::other)?;
-        let store = Store::load(&data_dir, history_db::read(&db).map_err(io::Error::other)?);
+        let mut recovery_notices = Vec::new();
+        let (db, history) = history_db::open(
+            &data_dir,
+            || {
+                let entries = load_json::<Vec<HistoryEntry>>(&legacy);
+                imported_legacy = entries.is_some();
+                let mut entries = entries.unwrap_or_default();
+                entries.retain(|entry| entry.id < i64::MAX as u64 && entry.ts <= i64::MAX as u64);
+                entries
+            },
+            &mut recovery_notices,
+        )?;
+        let disk_history_count = history.len();
+        let store = Store::load(&data_dir, history, &mut recovery_notices)?;
+        let downloads = Downloads::from_saved(
+            load_profile_json(&data_dir.join("downloads.json"), &mut recovery_notices)?
+                .unwrap_or_default(),
+        );
         if imported_legacy {
             if let Err(error) = fs::remove_file(&legacy) {
                 eprintln!("Aurora: не удалось удалить прежний файл истории: {error}");
             }
         }
         let plugins = PluginManager::init(&data_dir);
-        let downloads = Downloads::load(&data_dir);
         let mut nonce = [0u8; 32];
         getrandom::fill(&mut nonce).map_err(|error| io::Error::other(error.to_string()))?;
         let session_token = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
 
         let (saver, receiver) = channel();
+        if disk_history_count != store.history.len() {
+            let _ = saver.send(SaveJob::History(store.history.clone()));
+        }
         let dir = data_dir.clone();
         std::thread::Builder::new()
             .name("aurora-saver".into())
@@ -755,6 +985,8 @@ impl AppState {
             ui_overlay: AtomicU32::new(0),
             media_fullscreen: AtomicU32::new(0),
             pre_media_fullscreen: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            recovery_notices,
             saver,
             _profile_lock: profile_lock,
         })
@@ -793,6 +1025,23 @@ impl AppState {
         let _ = self.saver.send(SaveJob::Tabs(session));
     }
 
+    pub fn save_closed_tabs(&self, store: &Store) {
+        let closed = if store.settings.restore_session && store.settings.record_history {
+            store
+                .tabs
+                .recently_closed
+                .iter()
+                .filter(|tab| {
+                    !tab.private && urls::web_address_without_credentials(&tab.url).is_some()
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let _ = self.saver.send(SaveJob::RecentlyClosed(closed));
+    }
+
     pub fn save_settings(&self, store: &Store) {
         let _ = self.saver.send(SaveJob::Settings(store.settings.clone()));
     }
@@ -824,22 +1073,25 @@ impl AppState {
             .send(SaveJob::Downloads(self.downloads_guard().persisted()));
     }
 
-    pub fn flush_saves(&self) {
+    pub fn flush_saves(&self) -> Result<(), String> {
         let (reply, done) = channel();
-        if self.saver.send(SaveJob::Flush(reply)).is_ok() {
-            let _ = done.recv_timeout(Duration::from_secs(2));
-        }
+        self.saver
+            .send(SaveJob::Flush(reply))
+            .map_err(|_| "Сохранение профиля недоступно".to_owned())?;
+        done.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "Сохранение профиля не завершилось. Повторите попытку.".to_owned())?
     }
 
-    pub fn save_before_exit(&self) {
+    pub fn save_before_exit(&self) -> Result<(), String> {
         {
             let store = self.store_guard();
             self.save_settings(&store);
             self.save_tabs(&store);
+            self.save_closed_tabs(&store);
             self.save_bookmarks(&store);
         }
         self.save_downloads();
-        self.flush_saves();
+        self.flush_saves()
     }
 }
 
@@ -847,9 +1099,85 @@ impl AppState {
 mod tests {
     use super::*;
 
+    fn test_path(name: &str) -> PathBuf {
+        let token = getrandom::u64().unwrap();
+        std::env::temp_dir().join(format!("aurora-{name}-{token:016x}"))
+    }
+
+    #[test]
+    fn failed_write_is_reported_and_a_later_flush_retries_it() {
+        let dir = test_path("save-test");
+        fs::create_dir_all(&dir).unwrap();
+        let state = AppState::init(dir.clone()).unwrap();
+        let path = dir.join("bookmarks.json");
+        fs::create_dir(&path).unwrap();
+        {
+            let mut store = state.store_guard();
+            store.add_bookmark("https://example.org/".into(), "After retry");
+            state.save_bookmarks(&store);
+        }
+        assert!(state.flush_saves().unwrap_err().contains("bookmarks.json"));
+        fs::remove_dir(&path).unwrap();
+        state.flush_saves().unwrap();
+        assert!(load_json::<Vec<Bookmark>>(&path)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.title == "After retry"));
+        drop(state);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clearing_history_removes_visits_from_the_recovery_snapshot() {
+        let dir = test_path("history-erase");
+        let state = AppState::init(dir.clone()).unwrap();
+        {
+            let mut store = state.store_guard();
+            assert!(store.push_history("https://example.invalid/", "Test visit"));
+            state.save_visit(store.history.last().unwrap(), store.history.first());
+        }
+        state.flush_saves().unwrap();
+        {
+            let previous = rusqlite::Connection::open(dir.join("history.sqlite3.bak")).unwrap();
+            assert_eq!(history_db::read(&previous).unwrap().len(), 1);
+        }
+        {
+            let mut store = state.store_guard();
+            store.history.clear();
+            state.save_history(&store);
+        }
+        state.flush_saves().unwrap();
+        let snapshot = rusqlite::Connection::open(dir.join("history.sqlite3.bak")).unwrap();
+        assert!(history_db::read(&snapshot).unwrap().is_empty());
+        drop(snapshot);
+        drop(state);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovers_a_damaged_snapshot_without_losing_the_original_bytes() {
+        let dir = test_path("profile-recovery-test");
+        fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.json");
+        fs::write(&settings, b"broken json").unwrap();
+        fs::write(dir.join("settings.json.bak"), br#"{"theme":"light"}"#).unwrap();
+        let state = AppState::init(dir.clone()).unwrap();
+        assert_eq!(state.store_guard().settings.theme, "light");
+        assert_eq!(state.recovery_notices.len(), 1);
+        let original = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.path().extension().is_some_and(|ext| ext == "damaged"))
+            .unwrap();
+        assert_eq!(fs::read(original.path()).unwrap(), b"broken json");
+        assert_eq!(load_json::<Settings>(&settings).unwrap().theme, "light");
+        drop(state);
+        let _ = fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn migrates_large_history_and_updates_one_visit() {
-        let dir = std::env::temp_dir().join(format!("aurora-history-test-{}", std::process::id()));
+        let dir = test_path("history-test");
         fs::create_dir_all(&dir).unwrap();
         let total = 50_000u64;
         let now = now_secs();
@@ -861,7 +1189,11 @@ mod tests {
                 ts: now - total + id,
             })
             .collect();
-        write_json(&dir, "history.json", &entries);
+        write_file(
+            &dir.join("history.json"),
+            &serde_json::to_vec(&entries).unwrap(),
+        )
+        .unwrap();
         let state = AppState::init(dir.clone()).unwrap();
         assert!(!dir.join("history.json").exists());
         {
@@ -870,7 +1202,7 @@ mod tests {
             assert!(store.push_history("https://example.org/latest", "Latest"));
             state.save_visit(store.history.last().unwrap(), store.history.first());
         }
-        state.flush_saves();
+        state.flush_saves().unwrap();
         let db = rusqlite::Connection::open(dir.join("history.sqlite3")).unwrap();
         let entries = history_db::read(&db).unwrap();
         assert_eq!(entries.len(), total as usize);
@@ -878,6 +1210,7 @@ mod tests {
         assert_eq!(entries.last().unwrap().url, "https://example.org/latest");
         drop(db);
         drop(state);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -885,7 +1218,9 @@ mod tests {
         let mut store = Store::load(
             &std::env::temp_dir().join("aurora-bookmark-edit-test-empty-profile"),
             Vec::new(),
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
         store.replace_bookmarks(Vec::new());
         store.add_bookmark("https://example.org/".to_owned(), "Old name");
         let id = store.bookmarks[0].id;
@@ -908,7 +1243,9 @@ mod tests {
         let mut store = Store::load(
             &std::env::temp_dir().join("aurora-bookmark-folder-test-empty-profile"),
             Vec::new(),
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
         store.replace_bookmarks(Vec::new());
         store.add_bookmark_in("https://example.org/".into(), "A", vec!["Work".into()]);
         store.add_bookmark_in(
@@ -941,11 +1278,85 @@ mod tests {
     }
 
     #[test]
+    fn closed_tabs_survive_restart_and_are_removed_when_history_is_disabled() {
+        let id = getrandom::u64().unwrap();
+        let dir = std::env::temp_dir().join(format!("aurora-recent-tabs-{id:016x}"));
+        let public = "https://example.invalid/recent";
+        {
+            let state = AppState::init(dir.clone()).unwrap();
+            let mut store = state.store_guard();
+            let recent = store.allocate_tab(public.into());
+            store.remember_closed(recent);
+            let mut private = store.allocate_tab("https://example.invalid/private".into());
+            private.private = true;
+            store.remember_closed(private);
+            state.save_closed_tabs(&store);
+            drop(store);
+            state.flush_saves().unwrap();
+        }
+        {
+            let state = AppState::init(dir.clone()).unwrap();
+            let mut store = state.store_guard();
+            assert_eq!(store.tabs.recently_closed.len(), 1);
+            assert_eq!(store.closed_tab(None).unwrap().url, public);
+            let remembered_id = store.closed_tab(None).unwrap().id;
+            assert_eq!(
+                store.closed_tab(Some(remembered_id)).unwrap().id,
+                remembered_id
+            );
+            assert_ne!(store.allocate_tab(public.into()).id, remembered_id);
+            store.settings.record_history = false;
+            state.save_settings(&store);
+            state.save_closed_tabs(&store);
+            drop(store);
+            state.flush_saves().unwrap();
+        }
+        let saved: Vec<Tab> = load_json(&dir.join("closed-tabs.json")).unwrap();
+        assert!(saved.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tab_backups_preserve_groups_and_do_not_duplicate_or_export_private_tabs() {
+        let mut store = Store::load(
+            &std::env::temp_dir().join("aurora-tab-backup-test-empty-profile"),
+            Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let mut tab = Tab::new(88, "https://example.invalid/".into());
+        tab.group = Some(TabGroup {
+            id: "fixture".into(),
+            name: "Research".into(),
+            color: 8,
+            collapsed: true,
+        });
+        tab.muted = true;
+        tab.private = true;
+        assert!(BackupTab::from_open_tab(&tab).is_none());
+        tab.private = false;
+        let snapshot = || vec![BackupTab::from_open_tab(&tab).unwrap()];
+        assert_eq!(store.merge_backup_tabs(snapshot()), 1);
+        assert_eq!(store.merge_backup_tabs(snapshot()), 0);
+        let restored = store.tabs.tabs.last().unwrap();
+        assert_eq!(restored.group, tab.group);
+        assert!(restored.muted);
+        assert_ne!(restored.id, tab.id);
+        assert!(
+            urls::web_address_without_credentials("https://user:password@example.invalid/")
+                .is_none()
+        );
+        assert!(urls::web_address_without_credentials("file:///C:/test.html").is_none());
+    }
+
+    #[test]
     fn groups_keep_members_in_sync_and_respect_private_tabs() {
         let mut store = Store::load(
             &std::env::temp_dir().join("aurora-tab-group-test-empty-profile"),
             Vec::new(),
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
         let first = store.tabs.tabs[0].id;
         let second = store.allocate_tab("https://example.org/".into());
         let mut third = store.allocate_tab("https://example.com/".into());
@@ -991,7 +1402,9 @@ mod tests {
         let mut store = Store::load(
             &std::env::temp_dir().join("aurora-reorder-test-empty-profile"),
             Vec::new(),
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
         let first = store.tabs.tabs[0].id;
         let second = store.allocate_tab("https://example.com/".into());
         let third = store.allocate_tab("https://example.org/".into());
@@ -1011,7 +1424,9 @@ mod tests {
         let mut store = Store::load(
             &std::env::temp_dir().join("aurora-pinned-tab-test-empty-profile"),
             Vec::new(),
-        );
+            &mut Vec::new(),
+        )
+        .unwrap();
         let first = store.tabs.tabs[0].id;
         let second = store.allocate_tab("https://example.com/".into());
         let third = store.allocate_tab("https://example.org/".into());

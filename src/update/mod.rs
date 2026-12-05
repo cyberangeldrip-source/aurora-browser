@@ -50,8 +50,14 @@ pub struct Updater {
     available: Mutex<Option<Release>>,
     installing: AtomicBool,
     result_read: AtomicBool,
+    startup_ready: AtomicBool,
 }
 
+impl Updater {
+    pub fn startup_ready(&self) {
+        self.startup_ready.store(true, Ordering::Release);
+    }
+}
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -259,29 +265,74 @@ pub async fn update_install(app: AppHandle, version: String) -> Result<(), Strin
         .and_then(|prepared| {
             prepared.map_err(|error| format!("Не удалось подготовить обновление. {error}"))
         });
-    if let Err(error) = result {
+    let result = match result {
+        Ok(stage) => apply_saved_update(&app, stage).await,
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
         updater.installing.store(false, Ordering::Release);
-        return Err(error);
     }
-    let handle = app.clone();
-    browser::emit(&app, "au://update-restarting", ());
-    app.run_on_main_thread(move || {
-        handle.state::<AppState>().save_before_exit();
-        handle.exit(0);
-    })
-    .map_err(|error| error.to_string())
+    result
+}
+
+async fn apply_saved_update(app: &AppHandle, stage: std::path::PathBuf) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let result = if state.closing.swap(true, Ordering::AcqRel) {
+        Err("Закрытие Aurora уже выполняется".to_owned())
+    } else {
+        let handle = app.clone();
+        let save = tauri::async_runtime::spawn_blocking(move || {
+            crate::window_size::WindowSize::save(&handle);
+            handle.state::<AppState>().save_before_exit()
+        })
+        .await
+        .unwrap_or_else(|_| Err("Не удалось сохранить профиль перед обновлением".into()));
+        let result = if save.is_ok() {
+            let worker = stage.clone();
+            browser::on_main(app.clone(), move |app| {
+                install::start_worker(&worker).map_err(|error| error.to_string())?;
+                crate::site_ui::cancel_all(app);
+                browser::emit(app, "au://update-restarting", ());
+                app.exit(0);
+                Ok(())
+            })
+            .await
+        } else {
+            save
+        };
+        if result.is_err() {
+            state.closing.store(false, Ordering::Release);
+        }
+        result
+    };
+    if result.is_err() {
+        install::discard(&stage);
+    }
+    result
 }
 
 #[tauri::command]
-pub fn update_last_result(app: AppHandle) -> Option<install::Report> {
-    if app
-        .state::<Updater>()
-        .result_read
-        .swap(true, Ordering::AcqRel)
-    {
+pub async fn update_last_result(app: AppHandle) -> Option<install::Report> {
+    let stage = install::result_directory()?;
+    let updater = app.state::<Updater>();
+    if updater.result_read.swap(true, Ordering::AcqRel) {
         return None;
     }
-    install::read_result()
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let updater = handle.state::<Updater>();
+        let deadline = std::time::Instant::now() + Duration::from_secs(25);
+        while !updater.startup_ready.load(Ordering::Acquire) {
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        install::read_result(stage)
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]

@@ -82,9 +82,50 @@ pub fn can_visit(url: &Url) -> bool {
             ))
 }
 
+#[cfg(windows)]
+pub fn external_protocol(url: &Url) -> bool {
+    let scheme = url.scheme();
+    scheme.len() <= 64
+        && url.as_str().len() <= 8192
+        && !matches!(
+            scheme,
+            "http"
+                | "https"
+                | "file"
+                | "about"
+                | "javascript"
+                | "data"
+                | "blob"
+                | "filesystem"
+                | "ftp"
+                | "ws"
+                | "wss"
+                | "chrome"
+                | "chrome-untrusted"
+                | "edge"
+                | "devtools"
+                | "view-source"
+                | "chrome-extension"
+                | "edge-extension"
+                | "ms-browser-extension"
+                | "aurora"
+                | "tauri"
+                | "ipc"
+                | "asset"
+                | "search-ms"
+                | "ms-msdt"
+                | "ms-settings"
+        )
+}
+
 pub fn bookmark_url(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
     is_web(&url).then(|| url.into())
+}
+
+pub fn web_address_without_credentials(raw: &str) -> Option<String> {
+    let url = Url::parse(raw).ok()?;
+    (is_web(&url) && url.username().is_empty() && url.password().is_none()).then(|| url.into())
 }
 
 pub const HTML_EXTENSIONS: &[&str] = &["htm", "html", "shtml", "xht", "xhtml"];
@@ -222,6 +263,23 @@ pub fn title_for_url(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn external_application_links_are_separate_from_browser_navigation() {
+        let mail = Url::parse("mailto:contact@example.invalid").unwrap();
+        assert!(external_protocol(&mail));
+        assert!(!can_visit(&mail));
+        for raw in [
+            "https://example.invalid/",
+            "about:blank",
+            "file:///C:/test.html",
+            "aurora://home",
+            "edge://settings",
+        ] {
+            assert!(!external_protocol(&Url::parse(raw).unwrap()));
+        }
+    }
 
     #[test]
     fn resolves_domains_and_loopback() {

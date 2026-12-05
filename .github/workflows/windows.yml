@@ -19,8 +19,12 @@ jobs:
       - name: Check formatting
         run: cargo +stable fmt --all -- --check
       - name: Run tests
-        run: cargo +stable test --locked
+        run: cargo +stable test --locked --features custom-protocol
       - name: Run Clippy
-        run: cargo +stable clippy --locked --all-targets -- -D warnings
+        run: cargo +stable clippy --locked --features custom-protocol --all-targets -- -D warnings
+      - name: Audit Windows dependencies
+        run: |
+          cargo +stable install cargo-audit --version 0.23.0 --locked
+          cargo audit --target-os windows --target-arch x86_64
       - name: Build desktop browser
         run: cargo +stable build --locked --features custom-protocol

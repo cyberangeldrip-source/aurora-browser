@@ -83,8 +83,11 @@ pub async fn finish_onboarding(app: AppHandle, preferences: Preferences) -> Resu
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
-        state.flush_saves();
-        state.onboarding.finish(&state.data_dir)
+        state.flush_saves()?;
+        state
+            .onboarding
+            .finish(&state.data_dir)
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|_| "Не удалось завершить настройку")?

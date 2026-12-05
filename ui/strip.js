@@ -31,6 +31,7 @@ const icons = {
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   minus: '<path d="M5 12h14"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  print: '<path d="M7 8V3h10v5M7 16H4V9h16v7h-3M7 13h10v8H7zM17 11h.01"/>',
   square: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
   restore: '<rect x="4" y="8" width="12" height="12" rx="2"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/>',
   arrow: '<path d="M5 12h13m-5-5 5 5-5 5"/>',
@@ -43,6 +44,9 @@ const icons = {
   folder: '<path d="M3.5 7.5A2 2 0 0 1 5.5 5.5H9l2 2h7.5a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
   group: '<rect x="4" y="6" width="16" height="12" rx="3"/><path d="M9 10v4m6-4v4"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
+  up: '<path d="m6 15 6-6 6 6"/>',
+  external: '<path d="M13 5h6v6m0-6-8 8m6 0v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5"/>',
+  shield: '<path d="M12 3 5 6v5c0 4 2.8 7.3 7 10 4.2-2.7 7-6 7-10V6l-7-3Z"/>',
   grip: '<path d="M9 5h.01M15 5h.01M9 12h.01m6 0h.01M9 19h.01m6 0h.01" stroke-width="3"/>',
   edit: '<path d="m14 6 4 4M5 19l.8-4.8L15 5a2.8 2.8 0 0 1 4 4l-9.2 9.2z"/>',
   pause: '<path d="M9 5v14M15 5v14"/>',
@@ -188,12 +192,46 @@ function toText(tag, className, value) {
   return node;
 }
 
+function showPageProblem(next) {
+  const problem = $('page-problem');
+  const titles = {
+    dns: 'Не удалось найти сайт',
+    offline: 'Нет соединения с сетью',
+    timeout: 'Сайт слишком долго отвечает',
+    connection: 'Не удалось подключиться к сайту',
+    engine: 'Страница остановилась',
+    unresponsive: 'Страница не отвечает',
+  };
+  const title = titles[next.problem];
+  if (title) {
+    $('page-problem-title').textContent = title;
+    $('page-problem-address').textContent = displayUrl(next.currentUrl ?? '');
+    $('page-problem-back').hidden = !next.canBack;
+  }
+  if (problem.hidden === Boolean(title)) {
+    problem.hidden = !title;
+    setLayer();
+  }
+}
+
 function showState(next) {
   const tabChanged = state.activeTabId !== next.activeTabId;
   const bookmarksChanged = JSON.stringify(state.bookmarks) !== JSON.stringify(next.bookmarks);
+  const recentChanged = JSON.stringify(state.recentlyClosed) !== JSON.stringify(next.recentlyClosed);
   const pageChanged = tabChanged || state.currentUrl !== next.currentUrl;
+  const fullscreenChanged = Boolean(state.mediaFullscreen) !== Boolean(next.mediaFullscreen);
   state = next;
-  if (pageChanged) liquidGlass.setPage(glassPage().key);
+  if (fullscreenChanged) {
+    root.classList.toggle('media-fullscreen', next.mediaFullscreen);
+    if (next.mediaFullscreen && !activeSiteRequest) closeLayer();
+    positionPageMenu();
+    liquidGlass.setPage(glassPage().key);
+  }
+  showPageProblem(next);
+  if (pageChanged) {
+    closeFind();
+    liquidGlass.setPage(glassPage().key);
+  }
   if (tabChanged || !editAddress) address.value = displayUrl(next.currentUrl);
   const site = $('site-icon');
   const internal = internalPath(next.currentUrl) !== null;
@@ -205,7 +243,8 @@ function showState(next) {
   }
   site.classList.toggle('failed', next.failed);
   site.disabled = !isWindows || internal || !/^https?:\/\//i.test(next.currentUrl);
-  site.title = site.disabled ? (internal ? 'Страница Aurora' : 'Адрес сайта') : 'Разрешения сайта';
+  site.title = next.problem === 'tls' ? 'Проблема с сертификатом сайта'
+    : site.disabled ? (internal ? 'Страница Aurora' : 'Адрес сайта') : 'Данные и разрешения сайта';
 
   $('progress').hidden = !next.loading;
   const reload = $('reload');
@@ -225,11 +264,12 @@ function showState(next) {
 
   if (!settingsDraft) applySettings(next.settings);
   const nextSignature = JSON.stringify([next.activeTabId, root.dataset.theme, next.tabs]);
-  if (tabSignature !== nextSignature) {
+  const tabsChanged = tabSignature !== nextSignature;
+  if (tabsChanged) {
     tabSignature = nextSignature;
     renderTabs();
-    if (currentPanel === 'tabs') renderTabList();
   }
+  if (currentPanel === 'tabs' && (tabsChanged || recentChanged)) renderTabList();
   if (bookmarksChanged || bookmarkTheme !== root.dataset.theme) {
     if (currentPanel === 'bookmarks') renderBookmarks();
     renderBookmarkStrip();
@@ -684,18 +724,22 @@ function cycle(direction) {
 function glassPage() {
   const id = state.activeTabId;
   return {
-    key: id ? [id, window.innerWidth, window.devicePixelRatio, viewportRevision, state.currentUrl].join(':') : null,
+    key: id ? [id, window.innerWidth, window.devicePixelRatio, viewportRevision, state.mediaFullscreen, state.currentUrl].join(':') : null,
     read: id && isWindows ? () => core.invoke('glass_frame', { id }) : null,
   };
 }
-async function syncOverlay() {
-  if (overlayPending || sentOverlay === currentOverlay) return;
+let overlaySync = Promise.resolve();
+function syncOverlay() {
+  if (overlayPending || sentOverlay === currentOverlay) return overlaySync;
   overlayPending = true;
   const pixels = currentOverlay;
-  const applied = await run('set_ui_overlay', { pixels });
-  if (applied) sentOverlay = pixels;
-  overlayPending = false;
-  if (currentOverlay !== pixels) syncOverlay();
+  overlaySync = (async () => {
+    const applied = await run('set_ui_overlay', { pixels });
+    if (applied) sentOverlay = pixels;
+    overlayPending = false;
+    if (currentOverlay !== pixels) await syncOverlay();
+  })();
+  return overlaySync;
 }
 function prepareGlass() {
   if (state.loading) return;
@@ -715,9 +759,12 @@ function setLayer() {
   layerQueued = true;
   queueMicrotask(() => {
     layerQueued = false;
-    const dialog = [siteDialog(), groupEditor].find(item => item.open);
-    const surface = dialog ?? (!panel.hidden ? settingsPanel : [pageMenu(), addressContext, siteControls(), bookmarkMenu, tabContext, downloads, extensions, updatePanel, menu, suggest].find(item => !item.hidden));
-    backdrop.hidden = !surface || !panel.hidden || Boolean(dialog);
+    positionSiteDialog();
+    const dialog = [siteDialog(), groupEditor, confirmDialog, bookmarkEditor].find(item => item.open);
+    const surface = dialog ?? (!panel.hidden ? settingsPanel : [pageMenu(), addressContext, siteControls(), bookmarkMenu, tabContext, downloads, extensions, updatePanel, menu, suggest, findPanel()].find(item => !item.hidden))
+      ?? ($('page-problem').hidden ? null : $('page-problem-card'));
+    const finding = surface === findPanel();
+    backdrop.hidden = !surface || finding || surface.id === 'page-problem-card' || !panel.hidden || Boolean(dialog);
     chrome.inert = !panel.hidden || !welcome.hidden || Boolean(dialog);
     $('site-icon').setAttribute('aria-expanded', String(!siteControls().hidden));
     $('menu-button').setAttribute('aria-expanded', String(!menu.hidden));
@@ -725,8 +772,8 @@ function setLayer() {
     $('extensions-button').setAttribute('aria-expanded', String(!extensions.hidden));
     $('update-button').setAttribute('aria-expanded', String(!updatePanel.hidden));
     clearTimeout(layerTimer);
-    if (surface && currentOverlay === 0) {
-      currentOverlay = 10000;
+    if (surface) {
+      currentOverlay = finding && $('page-problem').hidden ? findPanel().offsetHeight + 40 : 10000;
     } else if (!surface && currentOverlay) {
       // Keep the chrome at one size until the exit finishes, including rapid close/reopen clicks.
       layerTimer = setTimeout(() => {
@@ -736,7 +783,7 @@ function setLayer() {
     }
     syncOverlay();
     const { key, read } = glassPage();
-    liquidGlass.show(surface ?? null, key, dialog ? null : read);
+    liquidGlass.show(surface ?? null, key, dialog || surface?.id === 'page-problem-card' ? null : read);
   });
 }
 function hideSuggestions() {
@@ -751,6 +798,7 @@ function hideSuggestions() {
 }
 function closeLayer() {
   layerRevision++;
+  closeFind();
   $('vault-secret').value = '';
   closeBookmarkMenu();
   contextTabId = undefined;
@@ -835,7 +883,7 @@ function renderDownloadRows(items) {
     const size = item.total > 0 && item.status !== 'complete'
       ? formatBytes(item.received) + ' из ' + formatBytes(item.total)
       : item.received ? formatBytes(item.received) : '';
-    row.querySelector('.item-subtitle').textContent = size ? status + ' · ' + size : status;
+    row.querySelector('.item-subtitle').textContent = [status, size, item.error].filter(Boolean).join(' · ');
     const meter = row.querySelector('progress');
     meter.hidden = item.status !== 'running' && item.status !== 'paused';
     if (item.total > 0) {
@@ -850,13 +898,22 @@ function renderDownloadRows(items) {
     if (item.status === 'running' || item.status === 'paused' || item.can_resume) {
       actions.push(['cancel', 'Отменить загрузку', 'close']);
     }
-    if (item.status === 'complete') actions.push(['folder', 'Открыть папку файла', 'folder']);
+    if (item.status === 'complete') {
+      if (isWindows) actions.push(['open', 'Открыть файл', 'external']);
+      actions.push(['folder', 'Показать в папке', 'folder']);
+    }
+    if (item.source_page && !item.can_resume && ['interrupted', 'canceled'].includes(item.status)) {
+      actions.push(['source', 'Открыть страницу загрузки', 'external']);
+    }
     const signature = actions.map(([action]) => action).join(',');
     if (row.dataset.actions !== signature) {
       row.dataset.actions = signature;
       row.querySelector('.download-actions').replaceChildren(...actions.map(([action, label, glyph]) =>
         button(label, glyph, 'icon-button', async () => {
-          if (await run('download_action', { id: item.id, action })) refreshDownloads();
+          if (await run('download_action', { id: item.id, action })) {
+            if (action === 'source') dismissLayer();
+            else refreshDownloads();
+          }
         })));
     }
     if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
@@ -986,6 +1043,10 @@ address.addEventListener('blur', () => {
   address.value = displayUrl(state.currentUrl ?? '');
   hideSuggestions();
 });
+function openSuggestion(match) {
+  if (match.kind === 'tab') return selectTab(match.id);
+  return navigate(match.url);
+}
 address.addEventListener('input', () => {
   hideSuggestions();
   const value = address.value.trim();
@@ -1006,10 +1067,12 @@ address.addEventListener('input', () => {
       option.setAttribute('role', 'option');
       option.setAttribute('aria-selected', 'false');
       const words = document.createElement('span');
-      words.append(toText('strong', '', match.title), toText('small', '', match.url));
-      option.append(icon(match.kind === 'bookmark' ? 'star' : 'history'), words);
+      const subtitle = match.kind === 'tab' ? 'Перейти к вкладке · ' + displayUrl(match.url) : match.url;
+      words.append(toText('strong', '', match.title), toText('small', '', subtitle));
+      const glyph = match.kind === 'tab' ? 'external' : match.kind === 'bookmark' ? 'star' : 'history';
+      option.append(icon(glyph), words);
       option.addEventListener('pointerdown', (event) => event.preventDefault());
-      option.addEventListener('click', () => navigate(match.url));
+      option.addEventListener('click', () => openSuggestion(match));
       return option;
     }));
     suggest.hidden = false;
@@ -1023,7 +1086,8 @@ address.addEventListener('input', () => {
 $('omnibox').addEventListener('submit', (e) => {
   e.preventDefault();
   const selected = suggestionRows[selectedSuggestion];
-  navigate(selected ? selected.url : address.value.trim());
+  if (selected) openSuggestion(selected);
+  else navigate(address.value.trim());
 });
 address.addEventListener('keydown', (e) => {
   if (!suggestionRows.length || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
@@ -1041,6 +1105,26 @@ address.addEventListener('keydown', (e) => {
 });
 
 const settingsControls = [...document.querySelectorAll('[data-setting]')];
+const settingsSections = [...$('view-settings').querySelectorAll('h2')]
+  .map(heading => ({ heading, card: heading.nextElementSibling }));
+function filterSettings() {
+  const words = $('settings-filter').value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  let visible = 0;
+  for (const { heading, card } of settingsSections) {
+    const section = heading.textContent.toLocaleLowerCase();
+    const rows = [...card.querySelectorAll('.setting-row')];
+    for (const row of rows) {
+      const text = section + ' ' + row.textContent.toLocaleLowerCase();
+      row.hidden = !words.every(word => text.includes(word));
+    }
+    const found = rows.length ? rows.some(row => !row.hidden)
+      : words.every(word => (section + ' ' + card.textContent.toLocaleLowerCase()).includes(word));
+    card.hidden = heading.hidden = !found;
+    if (found && !card.closest('#system-settings[hidden], #profile-data-cleanup[hidden]')) visible++;
+  }
+  $('settings-filter-empty').hidden = visible !== 0;
+}
+$('settings-filter').addEventListener('input', filterSettings);
 const palette = ['#7c5cff', '#438cfc', '#3eade0', '#2fac8c', '#eea342', '#ec6c9d', '#aa85d6'];
 for (const color of palette) {
   const swatch = document.createElement('button');
@@ -1053,12 +1137,27 @@ for (const color of palette) {
   $('swatches').insertBefore(swatch, $('accent'));
 }
 
+const lightScheme = matchMedia('(prefers-color-scheme: light)');
+function effectiveTheme(theme) {
+  return theme === 'system' ? (lightScheme.matches ? 'light' : 'dark') : theme;
+}
+lightScheme.addEventListener('change', () => {
+  const settings = settingsDraft ?? state.settings;
+  if (settings?.theme !== 'system') return;
+  applySettings(settings);
+  renderTabs();
+  renderBookmarkStrip();
+  if (currentPanel === 'tabs') renderTabList();
+  if (currentPanel === 'bookmarks') renderBookmarks();
+});
+
 function applySettings(settings) {
   if (!settings) return;
-  const signature = JSON.stringify(settings);
+  const theme = effectiveTheme(settings.theme);
+  const signature = JSON.stringify([settings, theme]);
   if (signature === appliedSettings) return;
   appliedSettings = signature;
-  root.dataset.theme = settings.theme;
+  root.dataset.theme = theme;
   root.classList.toggle('compact', settings.compact);
   root.classList.toggle('no-tabs', !settings.show_tab_row);
   root.classList.toggle('no-bookmark-bar', !settings.show_bookmark_bar);
@@ -1084,6 +1183,7 @@ function applySettings(settings) {
       field.value = field.id === 'homepage' && !displayUrl(value) ? 'aurora://home' : value;
     }
   }
+  $('reset-download-directory').disabled = !settings.download_directory;
   for (const swatch of document.querySelectorAll('.swatch')) {
     swatch.setAttribute('aria-pressed', String(swatch.dataset.color === settings.accent.toLowerCase()));
   }
@@ -1119,14 +1219,26 @@ for (const field of settingsControls) {
   }
   field.addEventListener('change', () => changeSetting(field.dataset.setting, value(), true));
 }
+$('choose-download-directory').addEventListener('click', async () => {
+  const directory = await run('choose_download_directory');
+  if (typeof directory === 'string') changeSetting('download_directory', directory, true);
+});
+$('reset-download-directory').addEventListener('click', () => changeSetting('download_directory', '', true));
+$('choose-download-directory').hidden = !isWindows;
+$('reset-download-directory').hidden = !isWindows;
+$('download-directory').readOnly = isWindows;
 
 const migrationSelect = $('migration-source');
 const migrationButton = $('migration-start');
+const migrationPicker = $('migration-choose');
+const migrationPreview = $('migration-preview');
+const migrationRetry = $('migration-retry');
 const migrationFields = ['tabs', 'history', 'bookmarks', 'downloads'];
 let migrationSources = [];
 let migrationBusy = false;
-let migrationScanning = false;
+let migrationRetryFields;
 let accountRevision = 0;
+migrationPicker.hidden = !isWindows;
 
 function migrationStatus(id, text) {
   const status = $(id);
@@ -1136,49 +1248,117 @@ function migrationStatus(id, text) {
 
 function updateMigrationOptions() {
   const source = migrationSources.find(item => item.id === migrationSelect.value);
+  migrationSelect.disabled = migrationBusy || !migrationSources.length;
+  $('migration-rescan').disabled = migrationBusy;
+  migrationPicker.disabled = migrationBusy;
   for (const key of migrationFields) $('migration-' + key).disabled = !source?.[key] || migrationBusy;
   $('migration-retention').disabled = $('migration-history').disabled || !$('migration-history').checked;
   migrationButton.disabled = migrationBusy || !migrationFields.some(key => !$('migration-' + key).disabled && $('migration-' + key).checked);
+  migrationPreview.disabled = migrationButton.disabled;
+  migrationRetry.hidden = !migrationRetryFields;
+  migrationRetry.disabled = migrationBusy;
+}
+
+function renderMigrationSources(sources, selected) {
+  migrationSources = sources;
+  const options = sources.map(source => new Option(source.browser + ' · ' + source.profile, source.id));
+  migrationSelect.replaceChildren(...(options.length ? options : [new Option('Браузеры не обнаружены', '')]));
+  if (sources.some(source => source.id === selected)) migrationSelect.value = selected;
+  if (migrationSelect.value !== selected) resetMigrationReport();
 }
 
 async function refreshMigrationSources() {
-  if (migrationScanning || migrationBusy) return;
-  migrationScanning = true;
-  $('migration-rescan').disabled = true;
+  if (migrationBusy) return;
+  migrationBusy = true;
+  updateMigrationOptions();
   const selected = migrationSelect.value;
-  migrationSources = await run('browser_sources') ?? [];
-  const options = migrationSources.map(source => new Option(source.browser + ' · ' + source.profile, source.id));
-  migrationSelect.replaceChildren(...(options.length ? options : [new Option('Браузеры не обнаружены', '')]));
-  if (migrationSources.some(source => source.id === selected)) migrationSelect.value = selected;
-  migrationSelect.disabled = !options.length;
-  migrationScanning = false;
-  $('migration-rescan').disabled = false;
+  const sources = await run('browser_sources');
+  if (Array.isArray(sources)) renderMigrationSources(sources, selected);
+  migrationBusy = false;
   updateMigrationOptions();
 }
 
-function summaryText(report) {
-  return ['Вкладки — ' + report.tabs, 'История — ' + report.history, 'Закладки — ' + report.bookmarks,
-    'Восстановлено на панели закладок — ' + report.bookmark_bar,
-    'Журнал загрузок — ' + report.downloads,
-    ...report.notices].join('\n');
+migrationPicker.addEventListener('click', async () => {
+  migrationBusy = true;
+  updateMigrationOptions();
+  const sources = await run('choose_browser_source');
+  if (Array.isArray(sources) && sources.length) {
+    resetMigrationReport();
+    renderMigrationSources([
+      ...migrationSources.filter(source => !source.id.startsWith('chosen:')),
+      ...sources
+    ], sources[0].id);
+  }
+  migrationBusy = false;
+  updateMigrationOptions();
+});
+
+function summaryText(report, fields) {
+  const lines = [];
+  if (!fields || fields.tabs) lines.push('Вкладки — ' + report.tabs);
+  if (!fields || fields.history) lines.push('История — ' + report.history);
+  if (!fields || fields.bookmarks) {
+    lines.push('Закладки — ' + report.bookmarks, 'На панели закладок — ' + report.bookmark_bar);
+  }
+  if (!fields || fields.downloads) lines.push('Журнал загрузок — ' + report.downloads);
+  return [...lines, ...report.notices].join('\n');
 }
 
-migrationSelect.addEventListener('change', updateMigrationOptions);
+function migrationPreviewText(report, fields) {
+  return 'Найдено в профиле до проверки дублей и срока хранения.\n' + summaryText(report, fields);
+}
+
+function resetMigrationReport() {
+  migrationRetryFields = undefined;
+  migrationStatus('migration-status', '');
+}
+
+migrationSelect.addEventListener('change', () => {
+  resetMigrationReport();
+  updateMigrationOptions();
+});
 $('migration-rescan').addEventListener('click', refreshMigrationSources);
-for (const key of migrationFields) $('migration-' + key).addEventListener('change', updateMigrationOptions);
-migrationButton.addEventListener('click', async () => {
+for (const key of migrationFields) $('migration-' + key).addEventListener('change', () => {
+  resetMigrationReport();
+  updateMigrationOptions();
+});
+$('migration-retention').addEventListener('change', () => {
+  resetMigrationReport();
+  updateMigrationOptions();
+});
+
+function selectedMigrationFields() {
   const fields = Object.fromEntries(migrationFields.map(key => {
     const field = $('migration-' + key);
     return [key, field.checked && !field.disabled];
   }));
   fields.keep_history = fields.history && $('migration-retention').checked;
-  migrationBusy = migrationSelect.disabled = true;
+  return fields;
+}
+
+async function runMigration(fields, preview = false) {
+  if (migrationBusy || !migrationFields.some(key => fields[key])) return;
+  const id = migrationSelect.value;
+  migrationBusy = true;
   updateMigrationOptions();
-  migrationStatus('migration-status', 'Перенос данных…');
-  const result = await run('import_browser', { id: migrationSelect.value, fields });
-  migrationBusy = migrationSelect.disabled = false;
+  migrationStatus('migration-status', preview ? 'Читаем данные профиля…' : 'Перенос данных…');
+  const result = await run(preview ? 'preview_browser_import' : 'import_browser', { id, fields });
+  if (!preview && Array.isArray(result?.retry)) {
+    const retry = Object.fromEntries(migrationFields.map(key => [key, fields[key] && result.retry.includes(key)]));
+    retry.keep_history = retry.history && fields.keep_history;
+    migrationRetryFields = migrationFields.some(key => retry[key]) ? retry : undefined;
+  }
+  migrationBusy = false;
   updateMigrationOptions();
-  migrationStatus('migration-status', result ? summaryText(result) : 'Перенос завершился с ошибкой.');
+  migrationStatus('migration-status', result && typeof result === 'object'
+    ? (preview ? migrationPreviewText(result, fields) : summaryText(result, fields))
+    : preview ? 'Не удалось прочитать данные для предпросмотра.' : 'Перенос завершился с ошибкой.');
+}
+
+migrationButton.addEventListener('click', () => runMigration(selectedMigrationFields()));
+migrationPreview.addEventListener('click', () => runMigration(selectedMigrationFields(), true));
+migrationRetry.addEventListener('click', () => {
+  if (migrationRetryFields) runMigration(migrationRetryFields);
 });
 
 async function refreshPasswordAccounts() {
@@ -1186,21 +1366,26 @@ async function refreshPasswordAccounts() {
   const revision = ++accountRevision;
   const id = state.activeTabId;
   const url = state.currentUrl;
-  const accounts = await run('password_accounts') ?? [];
+  const accounts = await run('password_accounts');
   if (revision !== accountRevision || id !== state.activeTabId || url !== state.currentUrl) return;
-  $('migration-accounts-empty').hidden = accounts.length !== 0;
-  $('migration-account-list').replaceChildren(...accounts.map(account => {
+  $('migration-accounts-empty').hidden = Array.isArray(accounts) && accounts.length !== 0;
+  renderLoginAccounts($('migration-account-list'), accounts, id, url);
+}
+
+function renderLoginAccounts(container, accounts, tab, url) {
+  const visible = Array.isArray(accounts) ? accounts : [];
+  container.replaceChildren(...visible.map(account => {
     const row = document.createElement('div');
     row.className = 'item';
     const label = toText('span', 'item-text', vaultAccountLabel(account));
     const fill = button('Заполнить', 'lock', 'pill', async () => {
-      if (id !== state.activeTabId || url !== state.currentUrl) return refreshPasswordAccounts();
+      if (tab !== state.activeTabId || url !== state.currentUrl) return;
       fill.disabled = true;
-      const result = await run('fill_password', { id: account.id, username: account.username });
+      const result = await run('fill_password', { id: account.id, username: account.username, tab });
       fill.disabled = false;
       if (result) {
         closeLayer();
-        toast('Данные входа заполнены');
+        toast(result === 'username' ? 'Имя пользователя заполнено. Продолжите вход на сайте.' : 'Данные входа заполнены');
       }
     });
     fill.append(' Заполнить');
@@ -1255,6 +1440,33 @@ for (const format of Object.keys(migrationFormats)) {
 }
 
 const viewTitles = { settings: 'Настройки', tabs: 'Вкладки', bookmarks: 'Закладки', transfer: 'Перенос данных', profiles: 'Профили и пароли', plugins: 'Плагины', about: 'О браузере' };
+const supportCategory = $('support-category');
+const supportReport = $('support-report');
+const supportCopy = $('support-copy');
+let supportEnvironment = '';
+function renderSupportReport() {
+  supportReport.value = supportEnvironment ? `${supportEnvironment}\nПроблема: ${supportCategory.value}` : '';
+  supportCopy.disabled = !supportReport.value;
+}
+async function loadSupportReport() {
+  const report = await run('support_report');
+  if (typeof report === 'string') supportEnvironment = report;
+  renderSupportReport();
+}
+supportCategory.addEventListener('change', renderSupportReport);
+supportCopy.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(supportReport.value);
+    toast('Отчёт скопирован');
+  } catch {
+    supportReport.select();
+    toast('Скопируйте выделенный текст через Ctrl+C');
+  }
+});
+$('support-open').addEventListener('click', async () => {
+  await run('add_tab', { url: 'https://github.com/cyberangeldrip-source/aurora-browser/issues/new' });
+  if (currentPanel === 'about') dismissLayer();
+});
 function openPanel(view) {
   const opening = panel.hidden;
   if (opening) {
@@ -1297,6 +1509,7 @@ function openPanel(view) {
     $('version').textContent = state.meta?.version ?? '';
     $('data-dir').textContent = state.meta?.dataDir ?? '';
     $('engine-name').textContent = isWindows ? 'WebView2 (Chromium)' : 'WebKit';
+    loadSupportReport();
   }
   setLayer();
   if (opening) {
@@ -1319,7 +1532,10 @@ function collectionItem(item, open, onClose, closeLabel, isTab = false) {
   return row;
 }
 function renderTabList() {
-  $('tab-items').replaceChildren(...state.tabs.map((tab) => {
+  const q = $('tab-filter').value.trim().toLocaleLowerCase();
+  const tabs = state.tabs.filter(tab => !q || (tab.title + ' ' + tab.url).toLocaleLowerCase().includes(q));
+  $('tab-filter-empty').hidden = tabs.length > 0;
+  $('tab-items').replaceChildren(...tabs.map((tab) => {
     const row = collectionItem(tab, () => selectTab(tab.id), () => closeTab(tab.id), 'Закрыть вкладку', true);
     row.classList.toggle('active', tab.id === state.activeTabId);
     const group = button('Группа вкладок', 'group', 'icon-button', () => openGroupEditor(tab));
@@ -1328,7 +1544,24 @@ function renderTabList() {
     row.lastElementChild.before(group);
     return row;
   }));
+  const closed = (state.recentlyClosed ?? []).filter(tab => !q || (tab.title + ' ' + tab.url).toLocaleLowerCase().includes(q));
+  $('closed-tab-section').hidden = !closed.length;
+  $('closed-tab-items').replaceChildren(...closed.map(tab => {
+    const row = toText('div', 'item', '');
+    const restore = toText('button', 'item-text', '');
+    restore.type = 'button';
+    restore.append(toText('strong', 'item-title', tab.title),
+      toText('span', 'item-subtitle', displayUrl(tab.url)));
+    restore.addEventListener('click', async () => {
+      if (await run('reopen_tab', { id: tab.id })) dismissLayer();
+    });
+    const glyph = toText('span', 'favicon', '');
+    glyph.append(icon('restore'));
+    row.append(glyph, restore);
+    return row;
+  }));
 }
+$('tab-filter').addEventListener('input', renderTabList);
 
 let groupingTab;
 let groupReturnFocus;
@@ -1476,8 +1709,10 @@ bookmarkList.addEventListener('keydown', e => {
 });
 
 let editingBookmark;
-function openBookmarkEditor(bookmark) {
+let bookmarkEditAnchor;
+function openBookmarkEditor(bookmark, anchor) {
   editingBookmark = bookmark;
+  bookmarkEditAnchor = anchor;
   $('bookmark-title').value = bookmark.title;
   $('bookmark-path').value = (bookmark.folder ?? []).join('\n');
   $('bookmark-on-bar').checked = bookmark.on_bar !== false;
@@ -1485,6 +1720,7 @@ function openBookmarkEditor(bookmark) {
   $('bookmark-whole-folder').checked = false;
   $('bookmark-edit-error').hidden = true;
   bookmarkEditor.showModal();
+  setLayer();
 }
 function focusBookmarkEditorButton(id) {
   const edit = $('bookmarks').querySelector('[data-bookmark-edit="' + id + '"]');
@@ -1495,8 +1731,12 @@ bookmarkEditor.addEventListener('cancel', e => {
   if ($('bookmark-edit-save').disabled) e.preventDefault();
 });
 bookmarkEditor.addEventListener('close', () => {
+  const anchor = bookmarkEditAnchor;
   if (editingBookmark && currentPanel === 'bookmarks') focusBookmarkEditorButton(editingBookmark.id);
   editingBookmark = undefined;
+  bookmarkEditAnchor = undefined;
+  setLayer();
+  if (anchor) queueMicrotask(() => (anchor.isConnected ? anchor : $('bookmark-library')).focus({ preventScroll: true }));
 });
 bookmarkEditor.querySelector('form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -1541,6 +1781,12 @@ function bookmarkButton(item) {
   node.addEventListener('auxclick', e => {
     if (e.button === 1) run('add_tab', { url: item.url, private: state.private });
   });
+  node.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const anchor = bookmarkAnchor ?? node;
+    closeLayer();
+    openBookmarkEditor(item, anchor);
+  });
   return node;
 }
 function bookmarkFolderRows(items, depth, back) {
@@ -1572,7 +1818,18 @@ function bookmarkFolderRows(items, depth, back) {
 }
 function renderBookmarkFolder(items, depth, back) {
   const content = $('bookmark-menu-items');
-  content.replaceChildren(bookmarkFolderRows(items, depth, back));
+  const rows = bookmarkFolderRows(items, depth, back);
+  const label = state.bookmarked ? 'Переместить закладку сюда' : 'Добавить текущую страницу';
+  const save = button(label, 'plus', 'bookmark-chip', async () => {
+    const notice = await run('bookmark_in_folder', { folder: items[0].folder.slice(0, depth) });
+    if (typeof notice === 'string') {
+      dismissLayer();
+      toast(notice);
+    }
+  });
+  save.disabled = !state.canBookmark;
+  save.append(toText('span', 'bookmark-label', label));
+  content.replaceChildren(rows, save);
   content.firstElementChild?.focus({ preventScroll: true });
 }
 function renderBookmarkStrip() {
@@ -1707,8 +1964,12 @@ function confirmAction(title, explanation, label) {
   $('confirm-action').textContent = label;
   confirmDialog.returnValue = '';
   return new Promise((resolve) => {
-    confirmDialog.addEventListener('close', () => resolve(confirmDialog.returnValue === 'accept'), { once: true });
+    confirmDialog.addEventListener('close', () => {
+      setLayer();
+      resolve(confirmDialog.returnValue === 'accept');
+    }, { once: true });
     confirmDialog.showModal();
+    setLayer();
   });
 }
 $('export').addEventListener('click', async () => {
@@ -1719,7 +1980,8 @@ $('export').addEventListener('click', async () => {
   fileExportUrl = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
   const download = document.createElement('a');
   download.href = fileExportUrl;
-  download.download = 'aurora-settings.json';
+  const date = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short' }).format(new Date());
+  download.download = `aurora-backup-${date}.json`;
   download.click();
 });
 $('choose-import').addEventListener('click', () => $('import-file').click());
@@ -1733,7 +1995,14 @@ $('import-file').addEventListener('change', async (e) => {
 $('import').addEventListener('click', async () => {
   const payload = $('data-io').value.trim();
   if (!payload) return toast('Откройте файл или вставьте JSON');
-  if (!await confirmAction('Импортировать данные?', 'Настройки и закладки из файла заменят соответствующие данные Aurora.', 'Импортировать')) return;
+  let data;
+  try { data = JSON.parse(payload); } catch { return toast('Не удалось прочитать JSON'); }
+  const changes = [];
+  if (data?.settings) changes.push('Настройки из файла заменят текущие.');
+  if (Array.isArray(data?.bookmarks)) changes.push(`Будут заменены закладки (записей в файле: ${data.bookmarks.length}).`);
+  if (Array.isArray(data?.tabs)) changes.push(`Будут добавлены вкладки с учётом уже открытых (записей в файле: ${data.tabs.length}).`);
+  if (!changes.length) return toast('В файле нет данных Aurora');
+  if (!await confirmAction('Импортировать данные?', changes.join(' '), 'Импортировать')) return;
   await settingsQueue;
   const result = await run('import_data', { payload });
   if (result) {
@@ -1745,6 +2014,32 @@ $('clear').addEventListener('click', async () => {
   if (await confirmAction('Очистить историю?', 'Из списка будут удалены все посещения.', 'Очистить') && await run('history_clear')) {
     toast('История очищена');
   }
+});
+
+const cleanupFields = ['cookies', 'storage', 'cache'];
+const cleanupButton = $('cleanup-site-data');
+let cleaningProfile = false;
+function updateCleanup() {
+  cleanupButton.disabled = cleaningProfile || !cleanupFields.some(key => $('cleanup-' + key).checked);
+}
+$('profile-data-cleanup').hidden = !isWindows;
+for (const key of cleanupFields) $('cleanup-' + key).addEventListener('change', updateCleanup);
+cleanupButton.addEventListener('click', async () => {
+  if (cleaningProfile) return;
+  const fields = Object.fromEntries(cleanupFields.map(key => [key, $('cleanup-' + key).checked]));
+  const names = cleanupFields.filter(key => fields[key]).map(key => $('cleanup-' + key).parentElement.textContent.trim());
+  if (!names.length) return;
+  const details = 'За всё время: ' + names.join(', ') + '.'
+    + (fields.cookies || fields.storage ? ' На некоторых сайтах потребуется войти заново.' : '');
+  if (!await confirmAction('Очистить данные профиля?', details, 'Очистить')) return;
+  cleaningProfile = true;
+  updateCleanup();
+  if (await run('clear_profile_site_data', fields)) {
+    for (const key of cleanupFields) if (fields[key]) $('cleanup-' + key).checked = false;
+    toast('Выбранные данные очищены');
+  }
+  cleaningProfile = false;
+  updateCleanup();
 });
 
 async function toggleBookmark() {
@@ -1770,10 +2065,11 @@ function dispatch(action) {
   if (!welcome.hidden) return;
   if (siteDialog().open) return;
   if (action === 'address') return focusAddress();
+  if (action === 'find') return openFind();
   if (action === 'newtab') return newTab();
   if (action === 'private') return newTab(true);
   if (action === 'close') return closeTab(state.activeTabId);
-  if (action === 'reopen') { closeLayer(); return run('reopen_tab'); }
+  if (action === 'reopen') { closeLayer(); return run('reopen_tab', { id: null }); }
   if (action === 'bookmark') return toggleBookmark();
   if (action === 'history') return navigate('aurora://history');
   if (action === 'fullscreen') { closeLayer(); return windowAction(action); }
@@ -1782,10 +2078,7 @@ function dispatch(action) {
   if (action === 'bookmarks') return openPanel(action);
   if (action === 'transfer') return openPanel(action);
   if (action === 'profiles') return openPanel(action);
-  if (action === 'feedback') {
-    closeLayer();
-    return run('add_tab', { url: 'https://github.com/cyberangeldrip-source/aurora-browser/issues/new' });
-  }
+  if (action === 'feedback') return openPanel('about');
   if (action === 'downloads') return toggleDownloads();
   if (action === 'next-tab' || action === 'previous-tab') return cycle(action === 'next-tab' ? 1 : -1);
   if (action.startsWith('tab-')) {
@@ -1845,7 +2138,8 @@ document.addEventListener('keydown', (e) => {
   if (!welcome.hidden) return;
   if (confirmDialog.open || bookmarkEditor.open || groupEditor.open || siteDialog().open) return;
   if (e.key === 'Escape') {
-    if (!addressContext.hidden) restoreAddressEdit();
+    if (!findPanel().hidden) closeFind(true);
+    else if (!addressContext.hidden) restoreAddressEdit();
     else if ([bookmarkMenu, tabContext, siteControls(), pageMenu(), suggest, panel, menu, downloads, extensions, updatePanel].some(layer => !layer.hidden)) dismissLayer();
     else if (document.activeElement === address) address.blur();
     return;
@@ -1856,8 +2150,9 @@ document.addEventListener('keydown', (e) => {
   if (ctrl && !e.altKey) {
     action = {
       l: 'address', t: e.shiftKey ? 'reopen' : 'newtab', w: 'close', r: 'reload', d: 'bookmark', h: 'history',
+      p: !e.shiftKey ? 'print' : undefined,
       n: e.shiftKey ? 'private' : undefined,
-      j: 'downloads', ',': 'settings', tab: e.shiftKey ? 'previous-tab' : 'next-tab',
+      j: 'downloads', f: isWindows ? 'find' : undefined, ',': 'settings', tab: e.shiftKey ? 'previous-tab' : 'next-tab',
       '+': 'zoom-in', '=': 'zoom-in', '-': 'zoom-out', '0': 'zoom-reset',
       i: e.shiftKey ? 'devtools' : undefined,
     }[key];
@@ -1893,6 +2188,7 @@ function refreshGlassViewport() {
   if (currentOverlay) setLayer();
 }
 window.addEventListener('resize', () => {
+  positionSiteDialog();
   positionPageMenu();
   if (window.innerWidth === chromeWidth) return;
   chromeWidth = window.innerWidth;
@@ -1904,6 +2200,8 @@ window.addEventListener('resize', () => {
 async function init() {
   if (!core || !event) return toast('Не удалось подключиться к ядру Aurora');
   bindSiteUi();
+  bindFind();
+  $('find-menu').hidden = !isWindows;
   try {
     await Promise.all([
       event.listen('au://state', scheduleSync),
@@ -1915,11 +2213,15 @@ async function init() {
       }),
       event.listen('au://shortcut', (e) => dispatch(e.payload)),
       event.listen('au://site-ui', refreshSiteRequest),
+      event.listen('au://find', e => updateFindStatus(e.payload)),
     ]);
   } catch (error) {
     toast(error);
   }
   await resync();
+  if (state.meta?.recoveryNotices?.length) {
+    toast(state.meta.recoveryNotices.join(' · '));
+  }
   syncWindow();
   if (state.meta?.welcome) startWelcome();
   else {

@@ -7,7 +7,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::browser;
 use crate::core::{
-    model::{Bookmark, PluginInfo, Settings, TabGroupEdit, APP_VERSION},
+    model::{BackupTab, Bookmark, PluginInfo, Settings, TabGroupEdit, APP_VERSION},
     store::AppState,
     urls,
 };
@@ -34,7 +34,15 @@ pub fn tab_action(app: AppHandle, action: String) -> Result<(), String> {
         };
         return browser::visit(&app, &home);
     }
-    let view = browser::active_webview(&app).ok_or("Нет активной страницы")?;
+    let view = match browser::active_webview(&app) {
+        Some(view) => view,
+        None if action == "reload" => {
+            let state = app.state::<AppState>();
+            let id = state.store_guard().tabs.active_id;
+            return browser::activate(&app, id, true);
+        }
+        None => return Err("Нет активной страницы".into()),
+    };
     let state = app.state::<AppState>();
     match action.as_str() {
         "devtools" => view.open_devtools(),
@@ -55,7 +63,7 @@ pub fn tab_action(app: AppHandle, action: String) -> Result<(), String> {
             view.set_zoom(scale).map_err(|error| error.to_string())?;
             browser::sync(&app);
         }
-        "back" | "forward" | "reload" | "stop" => {
+        "back" | "forward" | "reload" | "stop" | "print" => {
             #[cfg(windows)]
             crate::windows::action(&view, &action).map_err(|error| error.to_string())?;
             #[cfg(not(windows))]
@@ -65,6 +73,7 @@ pub fn tab_action(app: AppHandle, action: String) -> Result<(), String> {
                     "forward" => "history.forward()",
                     "reload" => "location.reload()",
                     "stop" => "window.stop()",
+                    "print" => "window.print()",
                     _ => unreachable!(),
                 };
                 view.eval(script).map_err(|error| error.to_string())?;
@@ -94,7 +103,7 @@ pub async fn activate_tab(app: AppHandle, id: u32) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn close_tab(app: AppHandle, id: u32) -> Result<(), String> {
-    browser::on_main(app, move |app| browser::close(app, id)).await
+    browser::on_main(app, move |app| crate::closing::tabs(app, vec![id])).await
 }
 
 #[tauri::command]
@@ -225,9 +234,7 @@ pub async fn tab_context_action(
                         .map(|(_, tab)| tab.id)
                         .collect::<Vec<_>>()
                 };
-                for target in targets.into_iter().rev() {
-                    browser::close(app, target)?;
-                }
+                return crate::closing::tabs(app, targets.into_iter().rev().collect());
             }
         }
         browser::sync(app);
@@ -249,8 +256,8 @@ pub fn toggle_tab_group(app: AppHandle, id: u32) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn reopen_tab(app: AppHandle) -> Result<(), String> {
-    browser::on_main(app, browser::reopen).await
+pub async fn reopen_tab(app: AppHandle, id: Option<u32>) -> Result<(), String> {
+    browser::on_main(app, move |app| browser::reopen(app, id)).await
 }
 
 #[tauri::command]
@@ -276,26 +283,44 @@ pub fn ui_state(app: AppHandle) -> Value {
             })
         })
         .collect();
+    let private = tab.is_some_and(|tab| tab.private);
+    let recently_closed: Vec<_> = if private {
+        Vec::new()
+    } else {
+        store
+            .tabs
+            .recently_closed
+            .iter()
+            .rev()
+            .map(
+                |tab| json!({"id": tab.id, "title": tab.title, "url": tab.url, "group": tab.group}),
+            )
+            .collect()
+    };
     json!({
         "settings": store.settings,
         "tabs": tabs,
         "activeTabId": store.tabs.active_id,
-        "private": tab.is_some_and(|tab| tab.private),
+        "private": private,
+        "mediaFullscreen": state.media_fullscreen.load(Relaxed) != 0,
         "currentUrl": url,
         "loading": tab.is_some_and(|tab| tab.loading),
         "failed": tab.is_some_and(|tab| tab.failed),
+        "problem": tab.and_then(|tab| tab.problem),
         "canBack": tab.is_some_and(|tab| tab.can_back),
         "canForward": tab.is_some_and(|tab| tab.can_forward),
         "zoom": tab.and_then(|tab| tab.zoom).unwrap_or(1.0),
         "bookmarked": store.bookmarks.iter().any(|bookmark| bookmark.url == url),
         "canBookmark": urls::bookmark_url(url).is_some(),
-        "canReopen": store.last_closed().is_some(),
+        "canReopen": !recently_closed.is_empty(),
+        "recentlyClosed": recently_closed,
         "bookmarks": store.bookmarks,
         "meta": {
             "version": APP_VERSION,
             "dataDir": state.data_dir.display().to_string(),
             "updates": cfg!(all(windows, target_arch = "x86_64")),
             "welcome": state.onboarding.pending(),
+            "recoveryNotices": state.recovery_notices,
         },
     })
 }
@@ -319,7 +344,11 @@ pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
             || settings.show_bookmark_bar != store.settings.show_bookmark_bar;
         let changed_retention =
             settings.history_retention_days != store.settings.history_retention_days;
-        let changed_restore = settings.restore_session != store.settings.restore_session;
+        let changed_restore = settings.restore_session != store.settings.restore_session
+            || settings.record_history != store.settings.record_history;
+        if settings.record_history != store.settings.record_history {
+            store.tabs.recently_closed.clear();
+        }
         store.settings = settings.clone();
         if changed_retention {
             store.prune_history();
@@ -327,6 +356,7 @@ pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
         }
         if changed_restore {
             state.save_tabs(&store);
+            state.save_closed_tabs(&store);
         }
         state.save_settings(&store);
         (update_page, update_layout, new_theme, update_wallpaper)
@@ -424,6 +454,51 @@ pub fn toggle_bookmark(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub fn bookmark_in_folder(app: AppHandle, folder: Vec<String>) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let (active, notice) = {
+        let mut store = state.store_guard();
+        if folder.is_empty()
+            || !store
+                .bookmarks
+                .iter()
+                .any(|bookmark| bookmark.is_on_bar() && bookmark.folder.starts_with(&folder))
+        {
+            return Err("Папка закладок больше недоступна".into());
+        }
+        let tab = store.active().ok_or("Нет активной вкладки")?;
+        let active = tab.id;
+        let url = urls::bookmark_url(&tab.url).ok_or("Можно сохранять закладки на сайты")?;
+        let title = tab.title.clone();
+        let previous = store
+            .bookmarks
+            .iter()
+            .find(|bookmark| bookmark.url == url)
+            .map(|bookmark| (bookmark.id, bookmark.title.clone()));
+        let notice = if let Some((id, title)) = previous {
+            if !store.edit_bookmark(id, title, folder, false, Some(true))? {
+                return Ok("Страница уже в этой папке".into());
+            }
+            "Закладка перемещена в папку"
+        } else {
+            store.add_bookmark_in(url, &title, folder);
+            "Закладка добавлена в папку"
+        };
+        state.save_bookmarks(&store);
+        (active, notice)
+    };
+    #[cfg(windows)]
+    if let Some(view) = app.get_webview(&format!("tab-{active}")) {
+        crate::windows::capture_bookmarked_page(&view, active);
+    }
+    #[cfg(not(windows))]
+    let _ = active;
+    browser::sync(&app);
+    browser::refresh_home(&app);
+    Ok(notice.into())
+}
+
+#[tauri::command]
 pub fn edit_bookmark(
     app: AppHandle,
     id: u64,
@@ -479,14 +554,56 @@ pub fn remove_bookmark_by_id(app: AppHandle, id: u64) -> bool {
 }
 
 #[tauri::command]
-pub fn history_clear(app: AppHandle) {
-    let state = app.state::<AppState>();
-    {
+pub fn support_report() -> String {
+    let runtime = tauri::webview_version().unwrap_or_else(|_| "версия недоступна".into());
+    #[cfg(windows)]
+    let system = {
+        let current = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+            .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+        let build = current.as_ref().ok().and_then(|key| {
+            let number: String = key.get_value("CurrentBuildNumber").ok()?;
+            let number: u32 = number.parse().ok()?;
+            Some(match key.get_value::<u32, _>("UBR") {
+                Ok(revision) => format!("{number}.{revision}"),
+                Err(_) => number.to_string(),
+            })
+        });
+        build.map_or_else(
+            || "Windows".into(),
+            |build| format!("Windows, сборка {build}"),
+        )
+    };
+    #[cfg(not(windows))]
+    let system = std::env::consts::OS;
+    let engine = if cfg!(windows) { "WebView2" } else { "WebKit" };
+    format!(
+        "Aurora {}\n{engine} {runtime}\n{system} ({})",
+        crate::core::model::APP_VERSION,
+        std::env::consts::ARCH
+    )
+}
+
+#[tauri::command]
+pub async fn history_clear(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = handle.state::<AppState>();
         let mut store = state.store_guard();
         store.history.clear();
+        store.tabs.recently_closed.clear();
         state.save_history(&store);
-    }
-    browser::refresh_internal(&app);
+        state.save_closed_tabs(&store);
+        drop(store);
+        state.flush_saves()
+    })
+    .await
+    .map_err(|_| "Не удалось очистить историю")??;
+    browser::on_main(app, |app| {
+        browser::refresh_history(app);
+        browser::sync(app);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -499,10 +616,25 @@ pub fn suggest(app: AppHandle, q: String) -> Vec<Value> {
     let store = state.store_guard();
     let mut seen = HashSet::new();
     let mut matches = |url: &str, title: &str| {
-        (url.to_lowercase().contains(&needle) || title.to_lowercase().contains(&needle))
+        (matches_suggestion(url, &needle) || matches_suggestion(title, &needle))
             && seen.insert(url.to_owned())
     };
-    let mut result = Vec::with_capacity(8);
+    let active = store.active();
+    let private = active.is_some_and(|tab| tab.private);
+    let mut result = Vec::with_capacity(10);
+    result.extend(
+        store
+            .tabs
+            .tabs
+            .iter()
+            .filter(|tab| tab.id != store.tabs.active_id && tab.private == private)
+            .filter(|tab| matches(&tab.url, &tab.title))
+            .take(3)
+            .map(|tab| json!({"kind":"tab", "id": tab.id, "title": tab.title, "url": tab.url })),
+    );
+    if private {
+        return result;
+    }
     result.extend(
         store
             .bookmarks
@@ -521,6 +653,19 @@ pub fn suggest(app: AppHandle, q: String) -> Vec<Value> {
             .map(|item| json!({ "kind": "history", "title": item.title, "url": item.url })),
     );
     result
+}
+
+fn matches_suggestion(text: &str, lowercase: &str) -> bool {
+    if !text.is_ascii() || !lowercase.is_ascii() {
+        return text.to_lowercase().contains(lowercase);
+    }
+    let bytes = lowercase.as_bytes();
+    let Some((&first, rest)) = bytes.split_first() else {
+        return true;
+    };
+    text.as_bytes().windows(bytes.len()).any(|window| {
+        window[0].to_ascii_lowercase() == first && window[1..].eq_ignore_ascii_case(rest)
+    })
 }
 
 #[tauri::command]
@@ -585,10 +730,22 @@ pub fn downloads_state(app: AppHandle) -> Vec<Download> {
 
 #[tauri::command]
 pub fn open_downloads_folder(app: AppHandle) -> Result<(), String> {
-    let folder = app
-        .path()
-        .download_dir()
-        .map_err(|error| error.to_string())?;
+    let custom = app
+        .state::<AppState>()
+        .store_guard()
+        .settings
+        .download_directory
+        .clone();
+    let folder = if custom.is_empty() {
+        app.path()
+            .download_dir()
+            .map_err(|error| error.to_string())?
+    } else {
+        std::path::PathBuf::from(custom)
+    };
+    if !folder.is_dir() {
+        return Err("Папка загрузок недоступна".into());
+    }
     open_folder(&folder)
 }
 
@@ -600,7 +757,22 @@ pub async fn download_action(app: AppHandle, id: u64, action: String) -> Result<
             .find(|item| item.id == id)
             .ok_or("Загрузка недоступна в текущем сеансе")?;
         let action = action.as_str();
+        if action == "source"
+            && matches!(item.status, Status::Interrupted | Status::Canceled)
+            && !item.can_resume
+        {
+            let address = item.source_page.ok_or("Исходная страница недоступна")?;
+            return browser::new_tab(app, Some(address), None, item.private).map(|_| ());
+        }
+        #[cfg(windows)]
+        if action == "open" && item.status == Status::Complete {
+            return crate::windows::open_download(&item.path);
+        }
         if action == "folder" {
+            #[cfg(windows)]
+            if item.status == Status::Complete && item.path.is_absolute() && item.path.is_file() {
+                return crate::windows_dialog::reveal_file(&item.path);
+            }
             let folder = item
                 .path
                 .parent()
@@ -635,56 +807,120 @@ pub fn plugins_open_folder(app: AppHandle) -> Result<(), String> {
 pub fn export_data(app: AppHandle) -> Result<String, String> {
     let state = app.state::<AppState>();
     let store = state.store_guard();
+    let tabs = store
+        .tabs
+        .tabs
+        .iter()
+        .filter_map(BackupTab::from_open_tab)
+        .collect::<Vec<_>>();
     serde_json::to_string_pretty(&json!({
         "app": "aurora-browser",
-        "version": 1,
+        "version": 2,
         "settings": store.settings,
         "bookmarks": store.bookmarks,
+        "tabs": tabs,
     }))
     .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn import_data(app: AppHandle, payload: String) -> Result<String, String> {
+pub async fn import_data(app: AppHandle, payload: String) -> Result<String, String> {
     #[derive(serde::Deserialize)]
     struct Import {
         settings: Option<Settings>,
         bookmarks: Option<Vec<Bookmark>>,
+        tabs: Option<Vec<BackupTab>>,
     }
     if payload.len() > 8 * 1024 * 1024 {
         return Err("Допустимый размер файла — до 8 МБ".into());
     }
     let data: Import =
         serde_json::from_str(&payload).map_err(|error| format!("Некорректный JSON. {error}"))?;
-    let mut results = Vec::new();
-    if let Some(settings) = data.settings {
-        save_settings(app.clone(), settings);
-        results.push("Настройки обновлены".to_owned());
+    if data.settings.is_none() && data.bookmarks.is_none() && data.tabs.is_none() {
+        return Err("В файле нет настроек, закладок или вкладок Aurora".into());
     }
-    if let Some(bookmarks) = data.bookmarks {
-        let state = app.state::<AppState>();
-        let mut store = state.store_guard();
-        store.replace_bookmarks(bookmarks);
-        state.save_bookmarks(&store);
-        results.push(format!(
-            "Закладок импортировано — {}",
-            store.bookmarks.len()
-        ));
-        drop(store);
-        browser::refresh_home(&app);
-    }
-    if results.is_empty() {
-        return Err("В файле нет настроек или закладок Aurora".into());
-    }
-    browser::sync(&app);
+    let results = browser::on_main(app.clone(), move |app| {
+        let mut results = Vec::new();
+        if let Some(settings) = data.settings {
+            save_settings(app.clone(), settings);
+            results.push("Настройки обновлены".to_owned());
+        }
+        if let Some(bookmarks) = data.bookmarks {
+            let state = app.state::<AppState>();
+            let mut store = state.store_guard();
+            store.replace_bookmarks(bookmarks);
+            state.save_bookmarks(&store);
+            results.push(format!(
+                "Закладок импортировано — {}",
+                store.bookmarks.len()
+            ));
+            drop(store);
+            browser::refresh_home(app);
+        }
+        if let Some(tabs) = data.tabs {
+            let state = app.state::<AppState>();
+            let mut store = state.store_guard();
+            let added = store.merge_backup_tabs(tabs);
+            state.save_tabs(&store);
+            results.push(format!("Вкладок добавлено — {added}"));
+        }
+        browser::sync(app);
+        Ok(results)
+    })
+    .await?;
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().flush_saves())
+        .await
+        .map_err(|_| "Не удалось сохранить импортированные данные")??;
     Ok(results.join(". "))
 }
 
 #[tauri::command]
-pub async fn browser_sources() -> Result<Vec<migration::Source>, String> {
-    tauri::async_runtime::spawn_blocking(migration::sources)
-        .await
-        .map_err(|_| "Не удалось определить браузеры".into())
+pub async fn browser_sources(app: AppHandle) -> Result<Vec<migration::Source>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sources = migration::sources();
+        sources.extend(app.state::<migration::ChosenSources>().all());
+        sources
+    })
+    .await
+    .map_err(|_| "Не удалось определить браузеры".into())
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn choose_browser_source(
+    app: AppHandle,
+) -> Result<Option<Vec<migration::Source>>, String> {
+    let path = browser::on_main(app.clone(), |app| {
+        crate::windows_dialog::choose_directory(
+            app,
+            windows::core::w!("Выберите папку профиля браузера"),
+            None,
+        )
+    })
+    .await?;
+    let Some(path) = path else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || {
+        let sources = migration::scan_chosen_directory(&path)?;
+        Ok(Some(
+            app.state::<migration::ChosenSources>().replace(sources),
+        ))
+    })
+    .await
+    .map_err(|_| "Не удалось проверить выбранную папку")?
+}
+
+#[tauri::command]
+pub async fn preview_browser_import(
+    app: AppHandle,
+    id: String,
+    fields: migration::Selection,
+) -> Result<migration::Preview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let chosen = app.state::<migration::ChosenSources>();
+        migration::read_browser(&chosen, &id, fields).map(Into::into)
+    })
+    .await
+    .map_err(|_| "Не удалось подготовить предпросмотр")?
 }
 
 #[tauri::command]
@@ -695,10 +931,11 @@ pub async fn import_browser(
 ) -> Result<migration::Summary, String> {
     let handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let data = migration::read_browser(&id, fields)?;
+        let data =
+            migration::read_browser(&handle.state::<migration::ChosenSources>(), &id, fields)?;
         let state = handle.state::<AppState>();
         let report = migration::apply(&state, data);
-        state.flush_saves();
+        state.flush_saves()?;
         Ok::<_, String>(report)
     })
     .await
@@ -727,7 +964,7 @@ pub async fn import_bookmark_html(
         data.bookmarks = migration::html_bookmarks(&payload)?;
         let state = handle.state::<AppState>();
         let summary = migration::apply(&state, data);
-        state.flush_saves();
+        state.flush_saves()?;
         Ok::<_, String>(summary)
     })
     .await
@@ -826,9 +1063,17 @@ pub async fn password_accounts(
 
 #[cfg(windows)]
 #[tauri::command]
-pub async fn fill_password(app: AppHandle, id: String, username: String) -> Result<(), String> {
+pub async fn fill_password(
+    app: AppHandle,
+    id: String,
+    username: String,
+    tab: u32,
+) -> Result<&'static str, String> {
     let (site, view) =
         password_target(&app).ok_or("Откройте обычную вкладку с HTTPS-страницей входа")?;
+    if view.label() != format!("tab-{tab}") {
+        return Err("Вкладка изменилась. Откройте сохранённые входы заново.".into());
+    }
     let profile = app.state::<AppState>().data_dir.clone();
     migration::passwords::fill(view, &profile, &site, &id, &username).await
 }
@@ -900,4 +1145,30 @@ pub fn focus_chrome(app: AppHandle) -> Result<(), String> {
         .ok_or_else(|| "Окно было закрыто".to_owned())?
         .set_focus()
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches_suggestion;
+
+    #[test]
+    fn suggestions_keep_ascii_and_unicode_case_matching() {
+        for text in ["Aurora Project", "Справка Aurora", "Kelvin", "Straße", ""] {
+            for query in [
+                "aurora",
+                "project",
+                "справка",
+                "kelvin",
+                "straße",
+                "",
+                "needle",
+            ] {
+                assert_eq!(
+                    matches_suggestion(text, query),
+                    text.to_lowercase().contains(query),
+                    "{text:?} / {query:?}",
+                );
+            }
+        }
+    }
 }

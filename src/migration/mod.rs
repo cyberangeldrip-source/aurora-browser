@@ -31,7 +31,7 @@ enum Engine {
     Firefox,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Source {
     id: String,
@@ -45,6 +45,33 @@ pub struct Source {
     path: PathBuf,
     #[serde(skip)]
     engine: Engine,
+}
+
+#[derive(Default)]
+pub struct ChosenSources(std::sync::Mutex<Vec<Source>>);
+
+impl ChosenSources {
+    #[cfg(any(windows, test))]
+    pub fn replace(&self, sources: Vec<Source>) -> Vec<Source> {
+        *self.0.lock().unwrap_or_else(|error| error.into_inner()) = sources.clone();
+        sources
+    }
+
+    pub fn all(&self) -> Vec<Source> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn find(&self, id: &str) -> Option<Source> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .find(|source| source.id == id)
+            .cloned()
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -66,6 +93,7 @@ pub struct BrowserData {
     pub downloads: Vec<crate::downloads::Download>,
     pub notices: Vec<&'static str>,
     pub stale_tabs: bool,
+    pub retry: Vec<&'static str>,
     keep_history: bool,
 }
 
@@ -79,6 +107,38 @@ pub struct Summary {
     pub tabs: usize,
     pub downloads: usize,
     pub notices: Vec<&'static str>,
+    pub retry: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+pub struct Preview {
+    bookmarks: usize,
+    bookmark_bar: usize,
+    history: usize,
+    tabs: usize,
+    downloads: usize,
+    notices: Vec<&'static str>,
+}
+
+impl From<BrowserData> for Preview {
+    fn from(data: BrowserData) -> Self {
+        Self {
+            bookmarks: data.bookmarks.len(),
+            bookmark_bar: data
+                .bookmarks
+                .iter()
+                .filter(|item| item.is_on_bar())
+                .count(),
+            history: data.history.len(),
+            tabs: data
+                .tabs
+                .iter()
+                .filter(|(url, _, _)| urls::bookmark_url(url).is_some())
+                .count(),
+            downloads: data.downloads.len(),
+            notices: data.notices,
+        }
+    }
 }
 
 pub fn sources() -> Vec<Source> {
@@ -235,11 +295,48 @@ fn add_sources(
     }
 }
 
-pub fn read_browser(id: &str, fields: Selection) -> Result<BrowserData, String> {
-    let source = sources()
-        .into_iter()
-        .find(|source| source.id == id || (id == "brave" && source.id.starts_with("brave:")))
-        .ok_or("Профиль браузера не найден")?;
+#[cfg(any(windows, test))]
+pub fn scan_chosen_directory(root: &Path) -> Result<Vec<Source>, String> {
+    let mut found = Vec::new();
+    add_sources(
+        &mut found,
+        "chosen-chromium",
+        "Chromium",
+        root,
+        Engine::Chromium,
+    );
+    add_sources(
+        &mut found,
+        "chosen-firefox",
+        "Firefox",
+        root,
+        Engine::Firefox,
+    );
+    if found.is_empty() {
+        return Err("В этой папке нет данных профиля Chromium или Firefox. Выберите папку самого профиля или папку, где лежат профили.".into());
+    }
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).map_err(|error| error.to_string())?;
+    let nonce = u128::from_le_bytes(nonce);
+    for (index, source) in found.iter_mut().enumerate() {
+        source.id = format!("chosen:{nonce:032x}:{index}");
+    }
+    Ok(found)
+}
+
+pub fn read_browser(
+    chosen: &ChosenSources,
+    id: &str,
+    fields: Selection,
+) -> Result<BrowserData, String> {
+    let source = if id.starts_with("chosen:") {
+        chosen.find(id)
+    } else {
+        sources()
+            .into_iter()
+            .find(|source| source.id == id || (id == "brave" && source.id.starts_with("brave:")))
+    }
+    .ok_or("Профиль браузера не найден")?;
     Ok(read_source(&source, fields))
 }
 
@@ -260,20 +357,25 @@ fn read_source(source: &Source, fields: Selection) -> BrowserData {
             Ok((items, partial)) => {
                 data.bookmarks = items;
                 if partial {
+                    data.retry.push("bookmarks");
                     data.notices.push("Часть файлов закладок недоступна. Повторите перенос или выберите экспорт HTML.");
                 }
             }
-            Err(()) => data
-                .notices
-                .push("Закладки недоступны в выбранном профиле."),
+            Err(()) => {
+                data.retry.push("bookmarks");
+                data.notices
+                    .push("Закладки недоступны в выбранном профиле.");
+            }
         }
     }
     if fields.history {
         match history(source) {
             Ok(items) => data.history = items,
-            Err(()) => data
-                .notices
-                .push("История недоступна. Закройте исходный браузер и повторите перенос."),
+            Err(()) => {
+                data.retry.push("history");
+                data.notices
+                    .push("История недоступна. Закройте исходный браузер и повторите перенос.");
+            }
         }
     }
     if fields.tabs {
@@ -282,20 +384,26 @@ fn read_source(source: &Source, fields: Selection) -> BrowserData {
                 data.tabs = items;
                 data.stale_tabs = stale;
                 if stale {
-                    data.notices.push("Перенесён предыдущий сохранённый сеанс. Закройте исходный браузер для переноса текущего.");
+                    data.retry.push("tabs");
+                    data.notices.push("Доступен предыдущий сохранённый сеанс. Закройте исходный браузер для переноса текущего.");
                 }
             }
-            Err(()) => data
-                .notices
-                .push("Сеанс вкладок недоступен. Закройте исходный браузер и повторите перенос."),
+            Err(()) => {
+                data.retry.push("tabs");
+                data.notices.push(
+                    "Сеанс вкладок недоступен. Закройте исходный браузер и повторите перенос.",
+                );
+            }
         }
     }
     if fields.downloads {
         match download_history(source) {
             Ok(items) => data.downloads = items,
-            Err(()) => data
-                .notices
-                .push("Журнал загрузок недоступен в выбранном профиле."),
+            Err(()) => {
+                data.retry.push("downloads");
+                data.notices
+                    .push("Журнал загрузок недоступен в выбранном профиле.");
+            }
         }
     }
     data
@@ -429,6 +537,8 @@ fn imported_download(
         received,
         total,
         can_resume: false,
+        error: None,
+        source_page: None,
         private: false,
     })
 }
@@ -437,6 +547,7 @@ pub fn apply(state: &AppState, data: BrowserData) -> Summary {
     let mut store = state.store_guard();
     let mut summary = Summary {
         notices: data.notices,
+        retry: data.retry,
         ..Summary::default()
     };
     (
@@ -501,6 +612,7 @@ pub fn apply(state: &AppState, data: BrowserData) -> Summary {
 
 pub fn migrate_brave() -> Result<Summary, String> {
     let mut data = read_browser(
+        &ChosenSources::default(),
         "brave",
         Selection {
             bookmarks: true,
@@ -513,13 +625,13 @@ pub fn migrate_brave() -> Result<Summary, String> {
     if data.stale_tabs {
         data.tabs.clear();
         data.notices
-            .retain(|notice| !notice.starts_with("Перенесён предыдущий"));
+            .retain(|notice| !notice.starts_with("Доступен предыдущий"));
         data.notices.push("Текущий сеанс Brave занят. Вкладки пропущены, чтобы не смешивать их с предыдущим сеансом.");
     }
     let state =
         AppState::init(profile_path()?).map_err(|_| "Профиль Aurora занят или недоступен")?;
     let summary = apply(&state, data);
-    state.flush_saves();
+    state.flush_saves()?;
     Ok(summary)
 }
 
@@ -563,6 +675,57 @@ mod tests {
         downloads: true,
         keep_history: true,
     };
+
+    #[test]
+    fn a_chosen_folder_supports_direct_profiles_and_roots_without_exposing_paths() {
+        let root = test_directory();
+        let chromium = root.join("Профиль Chromium");
+        let firefox = root.join("firefox.profile");
+        let empty = root.join("empty");
+        for path in [&chromium, &firefox, &empty] {
+            fs::create_dir(path).unwrap();
+        }
+        fs::write(
+            chromium.join("Bookmarks"),
+            r#"{"roots":{"bookmark_bar":{"children":[{"name":"Fixture","url":"https://example.org/"}]}}}"#,
+        )
+        .unwrap();
+        File::create(firefox.join("places.sqlite")).unwrap();
+
+        assert!(scan_chosen_directory(&empty).is_err());
+        assert_eq!(scan_chosen_directory(&chromium).unwrap().len(), 1);
+        let chosen = ChosenSources::default();
+        let sources = chosen.replace(scan_chosen_directory(&root).unwrap());
+        let source = sources
+            .iter()
+            .find(|source| source.engine == Engine::Chromium)
+            .unwrap();
+        let preview = Preview::from(read_browser(&chosen, &source.id, ALL).unwrap());
+        assert_eq!((preview.bookmarks, preview.bookmark_bar), (1, 1));
+        assert_eq!(sources.len(), 2);
+        assert!(!serde_json::to_value(source)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .contains_key("path"));
+        assert!(read_browser(&ChosenSources::default(), &source.id, ALL).is_err());
+        chosen.replace(scan_chosen_directory(&firefox).unwrap());
+        assert!(read_browser(&chosen, &source.id, ALL).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retry_reports_only_selected_categories_that_could_not_be_read() {
+        let root = test_directory();
+        fs::write(root.join("Bookmarks"), r#"{"roots":{"bookmark_bar":{"children":[{"name":"Fixture","url":"https://example.org/"}]}}}"#).unwrap();
+        fs::write(root.join("History"), b"broken database").unwrap();
+        let source = scan_chosen_directory(&root).unwrap().pop().unwrap();
+        let fields = Selection { tabs: false, ..ALL };
+        let data = read_source(&source, fields);
+        assert_eq!(data.bookmarks.len(), 1);
+        assert_eq!(data.retry, ["history", "downloads"]);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn exported_html_decodes_labels_and_rejects_non_web_targets() {
@@ -671,7 +834,7 @@ mod tests {
             state.downloads_guard().persisted()[0].status,
             Status::Complete
         );
-        state.flush_saves();
+        state.flush_saves().unwrap();
         drop(state);
         drop(db);
         let reopened = AppState::init(destination).unwrap();

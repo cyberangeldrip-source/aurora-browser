@@ -2,9 +2,12 @@
 
 mod activation;
 mod browser;
+mod closing;
 mod commands;
 mod core;
 mod downloads;
+#[cfg(windows)]
+mod find;
 mod migration;
 mod onboarding;
 #[cfg(windows)]
@@ -15,8 +18,11 @@ mod profiles;
 mod site_ui;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod update;
+mod window_size;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_dialog;
 #[cfg(windows)]
 mod windows_extensions;
 
@@ -82,9 +88,11 @@ pub mod layout {
                 .0
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let desired = active.filter(|_| {
-                !state.onboarding.pending() && (cfg!(windows) || overlay == 0.0 || strip == 0.0)
-            });
+            let desired = active
+                .filter(|_| {
+                    !state.onboarding.pending() && (cfg!(windows) || overlay == 0.0 || strip == 0.0)
+                })
+                .filter(|label| app.get_webview(label).is_some());
             let changed = *visible != desired;
             let previous = if changed { visible.clone() } else { None };
             *visible = desired.clone();
@@ -123,7 +131,7 @@ pub mod layout {
         if let Some(ui) = app.get_webview("ui") {
             let state = app.state::<ChromeBounds>();
             let previous = *state.0.lock().unwrap_or_else(|error| error.into_inner());
-            if strip == 0.0 {
+            if strip == 0.0 && overlay == 0.0 {
                 if previous.is_some() {
                     ui.hide()?;
                     *state.0.lock().unwrap_or_else(|error| error.into_inner()) = None;
@@ -152,12 +160,12 @@ pub mod layout {
     pub fn set_theme(app: &AppHandle) {
         if let Some(window) = app.get_window("main") {
             let state = app.state::<AppState>();
-            let light = state.store_guard().settings.theme == "light";
-            let _ = window.set_theme(Some(if light {
-                tauri::Theme::Light
-            } else {
-                tauri::Theme::Dark
-            }));
+            let theme = match state.store_guard().settings.theme.as_str() {
+                "system" => None,
+                "light" => Some(tauri::Theme::Light),
+                _ => Some(tauri::Theme::Dark),
+            };
+            let _ = window.set_theme(theme);
         }
     }
 }
@@ -180,10 +188,12 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
         commands::set_ui_overlay,
         commands::glass_frame,
         commands::toggle_bookmark,
+        commands::bookmark_in_folder,
         commands::edit_bookmark,
         commands::move_bookmark,
         commands::remove_bookmark_by_id,
         commands::history_clear,
+        commands::support_report,
         commands::suggest,
         commands::plugins_list,
         commands::plugin_set_enabled,
@@ -193,6 +203,7 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
         commands::export_data,
         commands::import_data,
         commands::browser_sources,
+        commands::preview_browser_import,
         commands::import_browser,
         commands::import_bookmark_html,
         commands::profiles_list,
@@ -220,7 +231,12 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
         site_ui::resolve_site_request,
         site_ui::site_permissions,
         site_ui::set_site_permission,
+        site_ui::clear_current_site_data,
+        site_ui::clear_profile_site_data,
+        find::find_page,
         windows::clipboard_text,
+        windows_dialog::choose_download_directory,
+        commands::choose_browser_source,
     ];
     #[cfg(all(windows, target_arch = "x86_64"))]
     let update_invoke: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
@@ -229,8 +245,20 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
         update::update_last_result,
     ];
     tauri::Builder::default()
-        .register_uri_scheme_protocol("aurora", |ctx, request| {
-            pages::handle(ctx.app_handle(), ctx.webview_label(), request)
+        .register_asynchronous_uri_scheme_protocol("aurora", |ctx, request, responder| {
+            if request.uri().path().trim_matches('/') == "do" {
+                let app = ctx.app_handle().clone();
+                let webview = ctx.webview_label().to_owned();
+                tauri::async_runtime::spawn_blocking(move || {
+                    responder.respond(pages::handle(&app, &webview, request));
+                });
+            } else {
+                responder.respond(pages::handle(
+                    ctx.app_handle(),
+                    ctx.webview_label(),
+                    request,
+                ));
+            }
         })
         .setup(move |app| {
             let root = match std::env::var_os("AURORA_DATA_DIR") {
@@ -260,6 +288,7 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
             }
             let chrome_profile = state.data_dir.join("Chrome");
             app.manage(state);
+            app.manage(migration::ChosenSources::default());
             app.manage(profile);
             app.manage(layout::ActiveView::default());
             app.manage(layout::ChromeBounds::default());
@@ -267,10 +296,16 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
             app.manage(update::Updater::default());
             app.manage(activation::watch(app.handle(), &path)?);
 
+            let size = window_size::WindowSize::load(app.handle(), &path);
+            app.manage(window_size::WindowSize::new(size));
             let mut builder = tauri::window::WindowBuilder::new(app, "main")
                 .title("Aurora")
-                .inner_size(1280.0, 820.0)
-                .min_inner_size(660.0, 450.0)
+                .inner_size(size.width, size.height)
+                .min_inner_size(
+                    window_size::MIN_WIDTH.min(size.width),
+                    window_size::MIN_HEIGHT.min(size.height),
+                )
+                .maximized(size.maximized)
                 .decorations(false)
                 .transparent(cfg!(any(windows, target_os = "macos")))
                 .resizable(true)
@@ -303,11 +338,15 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
             crate::windows::install_chrome_downloads(&_ui);
 
             let handle = app.handle().clone();
+            let sizing_window = window.clone();
             window.on_window_event(move |event| {
                 if matches!(
                     event,
                     tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
                 ) {
+                    handle
+                        .state::<window_size::WindowSize>()
+                        .observe(&sizing_window);
                     let _ = layout::relayout(&handle);
                     browser::emit(&handle, "au://viewport", ());
                 }
@@ -317,20 +356,25 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
             browser::defer(app.handle(), move |app| {
                 let active = app.state::<AppState>().store_guard().tabs.active_id;
                 if !app.state::<AppState>().onboarding.pending() {
-                    browser::activate(&app, active, false)
-                        .unwrap_or_else(|error| browser::emit(&app, "au://notice", error));
+                    match browser::activate(&app, active, false) {
+                        Ok(()) => {
+                            #[cfg(all(windows, target_arch = "x86_64"))]
+                            app.state::<update::Updater>().startup_ready();
+                        }
+                        Err(error) => browser::emit(&app, "au://notice", error),
+                    }
                 }
                 activation::drain(&app);
             });
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "main"
-                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
-            {
-                #[cfg(windows)]
-                site_ui::cancel_all(window.app_handle());
-                window.state::<AppState>().save_before_exit();
+            if window.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                browser::defer(window.app_handle(), |app| closing::window(&app));
             }
         })
         .invoke_handler(move |request: tauri::ipc::Invoke<tauri::Wry>| {
@@ -357,7 +401,12 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
                         | "resolve_site_request"
                         | "site_permissions"
                         | "set_site_permission"
+                        | "clear_current_site_data"
+                        | "clear_profile_site_data"
+                        | "find_page"
                         | "clipboard_text"
+                        | "choose_download_directory"
+                        | "choose_browser_source"
                 ) {
                     return vault_invoke(request);
                 }

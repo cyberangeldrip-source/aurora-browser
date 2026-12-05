@@ -310,7 +310,7 @@ pub async fn fill(
     site: &str,
     id: &str,
     username: &str,
-) -> Result<(), String> {
+) -> Result<&'static str, String> {
     use webview2_com::ExecuteScriptCompletedHandler;
     let entries = load(profile)?;
     let login = entries
@@ -323,23 +323,33 @@ pub async fn fill(
     );
     let script = Zeroizing::new(format!(
         r#"(([origin, username, secret]) => {{
-        if (window.location.origin !== origin) return false;
+        if (window.location.origin !== origin) return 0;
         const visible = input => input.getClientRects().length && !input.disabled && !input.readOnly;
-        const fields = [...document.querySelectorAll('input[type="password"]')].filter(input =>
-            visible(input) && input.autocomplete !== 'new-password');
-        if (fields.length !== 1) return false;
-        const password = fields[0];
-        if (password.form && new URL(password.form.action, location.href).origin !== origin) return false;
-        const selector = password.form ? 'input[autocomplete="username"], input[type="email"], input[type="text"], input:not([type])' : 'input[autocomplete="username"], input[type="email"]';
-        const users = [...(password.form ?? document).querySelectorAll(selector)].filter(visible);
-        const user = users.find(input => input.autocomplete === 'username') ?? (users.length === 1 ? users[0] : null);
+        const sameOrigin = form => form && new URL(form.action, location.href).origin === origin;
+        const userHint = input => input.autocomplete.split(/\s+/).includes('username');
         const set = (input, value) => {{
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
             input.dispatchEvent(new Event('input', {{ bubbles: true }}));
         }};
+        const fields = [...document.querySelectorAll('input[type="password"]')].filter(input =>
+            visible(input) && input.autocomplete !== 'new-password');
+        if (!fields.length && username) {{
+            const users = [...document.querySelectorAll('input[autocomplete]')].filter(input =>
+                ['text', 'email', 'tel'].includes(input.type) && userHint(input) &&
+                visible(input) && sameOrigin(input.form));
+            if (users.length !== 1) return 0;
+            set(users[0], username);
+            return 1;
+        }}
+        if (fields.length !== 1) return 0;
+        const password = fields[0];
+        if (password.form && !sameOrigin(password.form)) return 0;
+        const selector = password.form ? 'input[autocomplete="username"], input[type="email"], input[type="text"], input:not([type])' : 'input[autocomplete="username"], input[type="email"]';
+        const users = [...(password.form ?? document).querySelectorAll(selector)].filter(visible);
+        const user = users.find(userHint) ?? (users.length === 1 ? users[0] : null);
         if (user && username) set(user, username);
         set(password, secret);
-        return true;
+        return 2;
     }})({encoded})"#,
         encoded = encoded.as_str()
     ));
@@ -347,18 +357,23 @@ pub async fn fill(
     view.with_webview(move |platform| unsafe {
         if let Ok(native) = platform.controller().CoreWebView2() {
             let callback = ExecuteScriptCompletedHandler::create(Box::new(move |result, value| {
-                let _ = send.try_send(result.is_ok() && value == "true");
+                let completion = match (result.is_ok(), value.as_str()) {
+                    (true, "1") => Some("username"),
+                    (true, "2") => Some("password"),
+                    _ => None,
+                };
+                let _ = send.try_send(completion);
                 Ok(())
             }));
             let _ = native.ExecuteScript(&HSTRING::from(script.as_str()), &callback);
         }
     })
     .map_err(|_| "Вкладка закрыта")?;
-    if reply.recv().await == Some(true) {
-        Ok(())
-    } else {
-        Err("На странице не найдено однозначное поле входа для этого сайта".into())
-    }
+    reply
+        .recv()
+        .await
+        .flatten()
+        .ok_or_else(|| "На странице не найдено однозначное поле входа для этого сайта".into())
 }
 
 #[cfg(test)]

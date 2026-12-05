@@ -11,7 +11,7 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// "dark" | "light"
+    /// "dark" | "light" | "system"
     pub theme: String,
     /// HEX-цвет акцента, например "#7C5CFF"
     pub accent: String,
@@ -27,6 +27,8 @@ pub struct Settings {
     /// Показывать ряд вкладок
     pub show_tab_row: bool,
     pub show_bookmark_bar: bool,
+    pub download_directory: String,
+    pub ask_download_location: bool,
     /// "google" | "yandex" | "duckduckgo" | "bing"
     pub search_engine: String,
     /// Стартовая страница
@@ -51,6 +53,8 @@ impl Default for Settings {
             compact: false,
             show_tab_row: true,
             show_bookmark_bar: true,
+            download_directory: String::new(),
+            ask_download_location: false,
             search_engine: "google".into(),
             homepage: "aurora://home/".into(),
             history_retention_days: 30,
@@ -64,11 +68,9 @@ impl Default for Settings {
 impl Settings {
     /// Клампит значения в безопасные диапазоны (после чтения JSON-файла).
     pub fn sanitize(&mut self) {
-        self.theme = if self.theme == "light" {
-            "light".into()
-        } else {
-            "dark".into()
-        };
+        if !matches!(self.theme.as_str(), "light" | "dark" | "system") {
+            self.theme = "dark".into();
+        }
         if self.accent.len() != 7
             || !self.accent.starts_with('#')
             || !self.accent[1..].bytes().all(|c| c.is_ascii_hexdigit())
@@ -84,6 +86,12 @@ impl Settings {
         self.history_retention_days = self.history_retention_days.min(3650);
         self.ui_scale = self.ui_scale.clamp(0.85, 1.15);
         self.homepage = crate::core::urls::resolve_input(&self.homepage, self);
+        self.download_directory = self.download_directory.trim().to_owned();
+        if self.download_directory.len() > 4096
+            || !std::path::Path::new(&self.download_directory).is_absolute()
+        {
+            self.download_directory.clear();
+        }
     }
 }
 
@@ -114,6 +122,8 @@ pub struct Tab {
     pub loading: bool,
     #[serde(default, skip)]
     pub failed: bool,
+    #[serde(skip)]
+    pub problem: Option<&'static str>,
     #[serde(default, skip)]
     pub can_back: bool,
     #[serde(default, skip)]
@@ -139,6 +149,7 @@ impl Tab {
             muted: false,
             loading: false,
             failed: false,
+            problem: None,
             can_back: false,
             can_forward: false,
             zoom: None,
@@ -171,6 +182,36 @@ pub enum TabGroupEdit {
 pub struct TabsState {
     pub tabs: Vec<Tab>,
     pub active_id: u32,
+    #[serde(skip)]
+    pub recently_closed: Vec<Tab>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct BackupTab {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<TabGroup>,
+}
+
+impl BackupTab {
+    pub fn from_open_tab(tab: &Tab) -> Option<Self> {
+        if tab.private {
+            return None;
+        }
+        Some(Self {
+            url: crate::core::urls::web_address_without_credentials(&tab.url)?,
+            title: tab.title.clone(),
+            pinned: tab.pinned,
+            muted: tab.muted,
+            group: tab.group.clone(),
+        })
+    }
 }
 
 // ---------- История ----------

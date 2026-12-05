@@ -6,7 +6,9 @@ function startWelcome() {
   const progress = [...wizard.querySelectorAll('.welcome-steps li')];
   const buttons = { back: $('welcome-back'), skip: $('welcome-skip'), next: $('welcome-next') };
   const source = $('welcome-source');
+  const sourceFolder = $('welcome-source-folder');
   const importButton = $('welcome-import');
+  const previewButton = $('welcome-preview');
   const retention = $('welcome-retention');
   const importStatus = $('welcome-import-status');
   const errorStatus = $('welcome-error');
@@ -25,6 +27,7 @@ function startWelcome() {
   let scanned = false;
   let scanning = false;
   let busy = false;
+  sourceFolder.hidden = !isWindows;
 
   function setStatus(element, message = '', error = false) {
     element.textContent = message;
@@ -35,6 +38,7 @@ function startWelcome() {
   function updateControls() {
     const profile = sources.find(item => item.id === source.value);
     source.disabled = busy || !sources.length;
+    sourceFolder.disabled = busy || scanning;
     for (const [key, field] of entries) {
       field.disabled = busy || !profile?.[key];
       field.checked = Boolean(profile?.[key]) && selectedFields.has(key);
@@ -43,6 +47,7 @@ function startWelcome() {
     $('welcome-retention-row').hidden = !profile?.history;
     retention.disabled = busy || !history?.checked;
     importButton.disabled = !entries.some(([, field]) => field.checked && !field.disabled);
+    previewButton.disabled = importButton.disabled;
     for (const id of ['welcome-html', 'welcome-csv']) $(id).disabled = busy;
     for (const button of Object.values(buttons)) button.disabled = busy;
   }
@@ -52,18 +57,24 @@ function startWelcome() {
     scanning = true;
     source.replaceChildren(new Option('Поиск браузеров…', ''));
     setStatus(importStatus);
+    updateControls();
     try {
       sources = await core.invoke('browser_sources');
-      const options = sources.map(item => new Option(item.browser + ' · ' + item.profile, item.id));
-      source.replaceChildren(...(options.length ? options : [new Option('Браузеры не найдены', '')]));
+      renderSources();
       scanned = true;
     } catch {
       source.replaceChildren(new Option('Поиск не удался', ''));
-      if (current === 2) setStatus(importStatus, 'Вернитесь на предыдущий шаг и снова откройте перенос или выберите файл.', true);
+      if (current === 2) setStatus(importStatus, 'Не удалось определить профили. Можно выбрать папку или импортировать данные из файла.', true);
     } finally {
       scanning = false;
       updateControls();
     }
+  }
+
+  function renderSources(selected) {
+    const options = sources.map(item => new Option(item.browser + ' · ' + item.profile, item.id));
+    source.replaceChildren(...(options.length ? options : [new Option('Браузеры не найдены', '')]));
+    if (selected) source.value = selected;
   }
 
   function showStep(index) {
@@ -135,11 +146,41 @@ function startWelcome() {
     $('welcome-fields').append(label);
     entries.push([key, field]);
   }
-  source.addEventListener('change', updateControls);
-  importButton.addEventListener('click', () => {
+  source.addEventListener('change', () => {
+    setStatus(importStatus);
+    updateControls();
+  });
+  sourceFolder.addEventListener('click', async () => {
+    if (busy || scanning) return;
+    busy = true;
+    updateControls();
+    try {
+      const chosen = await core.invoke('choose_browser_source');
+      if (Array.isArray(chosen) && chosen.length) {
+        sources = [...sources.filter(item => !item.id.startsWith('chosen:')), ...chosen];
+        renderSources(chosen[0].id);
+        setStatus(importStatus);
+      }
+    } catch (error) {
+      setStatus(importStatus, error?.message ?? String(error), true);
+    } finally {
+      busy = false;
+      updateControls();
+      sourceFolder.focus({ preventScroll: true });
+    }
+  });
+  function selectedFieldsForImport() {
     const fields = Object.fromEntries(entries.map(([key, field]) => [key, field.checked && !field.disabled]));
     fields.keep_history = fields.history && retention.checked;
-    withImport('Переносим выбранные данные…', async () => summaryText(await core.invoke('import_browser', { id: source.value, fields })));
+    return fields;
+  }
+  importButton.addEventListener('click', () => {
+    const fields = selectedFieldsForImport();
+    withImport('Переносим выбранные данные…', async () => summaryText(await core.invoke('import_browser', { id: source.value, fields }), fields));
+  });
+  previewButton.addEventListener('click', () => {
+    const fields = selectedFieldsForImport();
+    withImport('Читаем данные профиля…', async () => migrationPreviewText(await core.invoke('preview_browser_import', { id: source.value, fields }), fields));
   });
   $('welcome-csv').hidden = $('welcome-password-hint').hidden = !isWindows;
   for (const format of Object.keys(migrationFormats)) {

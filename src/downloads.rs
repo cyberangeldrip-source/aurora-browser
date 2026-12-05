@@ -23,6 +23,10 @@ pub struct Download {
     pub received: u64,
     pub total: Option<u64>,
     pub can_resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub source_page: Option<String>,
     #[serde(default)]
     pub private: bool,
 }
@@ -34,16 +38,13 @@ pub struct Downloads {
 }
 
 impl Downloads {
-    pub fn load(dir: &Path) -> Self {
-        let mut entries: Vec<Download> = std::fs::read(dir.join("downloads.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+    pub fn from_saved(mut entries: Vec<Download>) -> Self {
         entries.retain(|item| !item.private && item.id != 0 && item.id != u64::MAX);
         entries.truncate(HISTORY_LIMIT);
         for item in &mut entries {
             if matches!(item.status, Status::Running | Status::Paused) {
                 item.status = Status::Interrupted;
+                item.error = Some("Браузер был закрыт до завершения загрузки".into());
             }
             item.can_resume = false;
         }
@@ -52,7 +53,13 @@ impl Downloads {
     }
 
     #[cfg(windows)]
-    pub fn start(&mut self, path: PathBuf, total: Option<u64>, private: bool) -> u64 {
+    pub fn start(
+        &mut self,
+        path: PathBuf,
+        total: Option<u64>,
+        private: bool,
+        source_page: Option<String>,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let name = file_name(&path);
@@ -66,6 +73,8 @@ impl Downloads {
                 received: 0,
                 total,
                 can_resume: false,
+                error: None,
+                source_page,
                 private,
             },
         );
@@ -113,10 +122,18 @@ impl Downloads {
     }
 
     #[cfg(windows)]
-    pub fn update(&mut self, id: u64, status: Status, can_resume: bool, path: Option<PathBuf>) {
+    pub fn update(
+        &mut self,
+        id: u64,
+        status: Status,
+        can_resume: bool,
+        path: Option<PathBuf>,
+        error: Option<&str>,
+    ) {
         if let Some(item) = self.entries.iter_mut().find(|item| item.id == id) {
             item.status = status;
             item.can_resume = can_resume;
+            item.error = error.map(str::to_owned);
             if let Some(path) = path {
                 item.name = file_name(&path);
                 item.path = path;
@@ -139,6 +156,10 @@ impl Downloads {
             .filter(|item| !item.private)
             .take(HISTORY_LIMIT)
             .cloned()
+            .map(|mut item| {
+                item.source_page = None;
+                item
+            })
             .collect()
     }
 }
@@ -149,4 +170,22 @@ fn file_name(path: &Path) -> String {
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Файл".into())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_source_pages_remain_session_only() {
+        let mut downloads = Downloads::from_saved(Vec::new());
+        downloads.start(
+            PathBuf::from("fixture.zip"),
+            None,
+            false,
+            Some("https://example.invalid/page".into()),
+        );
+        assert!(downloads.visible(false)[0].source_page.is_some());
+        assert!(downloads.persisted()[0].source_page.is_none());
+    }
 }

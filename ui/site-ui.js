@@ -12,7 +12,10 @@ function hideSiteRequest() {
   activeSiteRequest = undefined;
   pageMenu().hidden = true;
   if (siteDialog().open) siteDialog().close();
+  $('site-icon').removeAttribute('data-request-anchor');
   $('site-dialog-input').value = '';
+  $('site-dialog-user').value = '';
+  $('site-dialog-password').value = '';
   setLayer();
 }
 
@@ -23,7 +26,8 @@ function finishSiteRequest(action, extra = {}) {
   hideSiteRequest();
   run('resolve_site_request', { id: request.id, action, ...extra }).then(async () => {
     await refreshSiteRequest();
-    if (!activeSiteRequest && request.tab === state.activeTabId && request.kind !== 'page_menu') {
+    if (!activeSiteRequest && request.tab === state.activeTabId && request.kind !== 'page_menu'
+        && !(request.closing && action === 'accept')) {
       run('activate_tab', { id: request.tab });
     }
   });
@@ -41,6 +45,18 @@ function renderPageMenu(items, back) {
   const menu = pageMenu();
   const content = menu.firstElementChild;
   const nodes = document.createDocumentFragment();
+  if (!back && activeSiteRequest?.link) {
+    for (const [label, action] of [
+      ['Открыть в новой вкладке', 'link_foreground'],
+      ['Открыть в фоновой вкладке', 'link_background'],
+    ]) {
+      const item = toText('button', '', label);
+      item.type = 'button';
+      item.setAttribute('role', 'menuitem');
+      item.addEventListener('click', () => finishSiteRequest(action));
+      nodes.append(item);
+    }
+  }
   if (back) {
     const previous = button('Назад', 'back', '', back);
     previous.append('Назад');
@@ -70,44 +86,86 @@ function renderPageMenu(items, back) {
   }
   content.replaceChildren(nodes);
   content.scrollTop = 0;
+  positionPageMenu();
   content.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
 }
 
 function positionPageMenu() {
   if (activeSiteRequest?.kind !== 'page_menu') return;
   const menu = pageMenu();
+  const desiredHeight = Math.min(menu.firstElementChild.scrollHeight + 2, innerHeight - 16);
   const top = innerHeight <= chrome.offsetHeight ? activeSiteRequest.y
-    : Math.max(8, Math.min(activeSiteRequest.y, innerHeight - 190));
+    : Math.max(8, Math.min(activeSiteRequest.y, innerHeight - desiredHeight - 8));
   menu.style.setProperty('--menu-top', top + 'px');
   alignPopup(menu, activeSiteRequest.x);
+}
+
+async function focusSiteSurface(request) {
+  // setLayer queues the overlay resize. Wait for the host to show its WebView before focusing.
+  await Promise.resolve();
+  await syncOverlay();
+  if (request.id !== activeSiteRequest?.id) return false;
+  await run('focus_chrome');
+  return request.id === activeSiteRequest?.id;
+}
+
+function positionSiteDialog() {
+  const dialog = siteDialog();
+  if (!dialog.open) return;
+  const edge = 12;
+  const placement = dialog.dataset.placement;
+  const anchor = placement === 'site' ? $('site-icon') : null;
+  const bounds = anchor?.getBoundingClientRect();
+  const width = dialog.offsetWidth;
+  const toolbar = chrome.getBoundingClientRect();
+  let left = (innerWidth - width) / 2;
+  let top = toolbar.height ? toolbar.bottom + edge : edge;
+  if (placement === 'site') {
+    left = bounds?.width ? bounds.left - 4 : edge;
+  }
+  if (bounds?.height) top = bounds.bottom + 8;
+  left = Math.max(edge, Math.min(left, innerWidth - width - edge));
+  dialog.style.setProperty('--request-left', Math.round(left) + 'px');
+  dialog.style.setProperty('--request-top', Math.round(top) + 'px');
 }
 
 function presentSiteDialog(request) {
   const dialog = siteDialog();
   const permission = request.kind === 'permission';
+  const external = request.kind === 'external';
+  const authentication = request.kind === 'authentication';
   const alert = request.dialog === 'alert';
   const leaving = request.dialog === 'beforeunload';
+  const closing = leaving && request.closing;
   const input = $('site-dialog-input');
   const message = $('site-dialog-message');
-  $('site-dialog-title').textContent = permission ? request.label
-    : leaving ? 'Покинуть страницу?' : alert ? 'Сообщение сайта' : 'Запрос сайта';
+  dialog.dataset.placement = permission || external || authentication ? 'site' : 'page';
+  if (dialog.dataset.placement === 'site') $('site-icon').setAttribute('data-request-anchor', '');
+  $('site-dialog-icon').replaceChildren(icon(external ? 'external' : permission || authentication ? 'shield' : 'globe'));
+  $('site-dialog-title').textContent = authentication ? 'Вход на сайт' : external ? 'Открыть приложение?' : permission ? request.label
+    : closing ? 'Закрыть вкладку?' : leaving ? 'Покинуть страницу?' : alert ? 'Сообщение сайта' : 'Запрос сайта';
   $('site-dialog-origin').textContent = request.site;
-  message.textContent = permission ? 'Сайт запрашивает разрешение.'
+  message.textContent = authentication ? (request.encrypted ? 'Сайт запрашивает имя пользователя и пароль.'
+    : 'Данные будут переданы по незашифрованному соединению.') : external ? request.application : permission ? 'Сайт запрашивает разрешение.'
     : leaving ? 'Несохранённые изменения могут быть потеряны.' : request.message;
   message.hidden = !message.textContent;
   $('site-dialog-input-row').hidden = request.dialog !== 'prompt';
+  $('site-dialog-user-row').hidden = !authentication;
+  $('site-dialog-password-row').hidden = !authentication;
   input.value = request.dialog === 'prompt' ? request.initial : '';
   $('site-dialog-block').hidden = !permission || !request.persistent;
   $('site-dialog-once').hidden = !permission || !request.persistent;
   $('site-dialog-cancel').hidden = alert;
   $('site-dialog-cancel').textContent = leaving ? 'Остаться' : permission ? 'Не сейчас' : 'Отмена';
-  $('site-dialog-accept').textContent = permission ? (request.persistent ? 'Разрешать' : 'Разрешить')
-    : leaving ? 'Покинуть' : 'ОК';
+  $('site-dialog-accept').textContent = authentication ? 'Войти' : external ? 'Открыть' : permission ? (request.persistent ? 'Разрешать' : 'Разрешить')
+    : closing ? 'Закрыть вкладку' : leaving ? 'Покинуть' : 'ОК';
   dialog.showModal();
+  positionSiteDialog();
   setLayer();
-  run('focus_chrome').then(() => {
-    if (!dialog.open || request.id !== activeSiteRequest?.id) return;
-    const initial = request.dialog === 'prompt' ? input : alert ? $('site-dialog-accept') : $('site-dialog-cancel');
+  focusSiteSurface(request).then(focused => {
+    if (!dialog.open || !focused) return;
+    const initial = authentication && request.encrypted ? $('site-dialog-user')
+      : request.dialog === 'prompt' ? input : alert ? $('site-dialog-accept') : $('site-dialog-cancel');
     initial.focus({ preventScroll: true });
     if (initial === input) input.select();
   });
@@ -129,11 +187,10 @@ async function refreshSiteRequest() {
     return;
   }
   pageMenu().hidden = false;
-  positionPageMenu();
   renderPageMenu(request.items);
   setLayer();
-  run('focus_chrome').then(() => {
-    if (request.id === activeSiteRequest?.id) pageMenu().querySelector('button:not(:disabled)')?.focus();
+  focusSiteSurface(request).then(focused => {
+    if (focused) pageMenu().querySelector('button:not(:disabled)')?.focus();
   });
 }
 
@@ -150,6 +207,10 @@ async function openSiteControls() {
   const tab = state.activeTabId;
   const url = state.currentUrl;
   rows.replaceChildren();
+  $('site-logins-button').hidden = !isWindows || state.private || !url.startsWith('https://');
+  $('site-logins-button').setAttribute('aria-expanded', 'false');
+  $('site-logins').hidden = true;
+  $('site-login-accounts').replaceChildren();
   origin.textContent = new URL(url).origin;
   status.textContent = 'Загрузка…';
   controls.hidden = false;
@@ -190,6 +251,30 @@ async function openSiteControls() {
   }
 }
 
+async function toggleSiteLogins() {
+  const list = $('site-logins');
+  const trigger = $('site-logins-button');
+  const status = $('site-logins-status');
+  list.hidden = !list.hidden;
+  trigger.setAttribute('aria-expanded', String(!list.hidden));
+  if (list.hidden) return;
+  const tab = state.activeTabId;
+  const url = state.currentUrl;
+  const revision = siteControlsRevision;
+  const accounts = $('site-login-accounts');
+  accounts.replaceChildren();
+  status.textContent = 'Проверяем сохранённые входы…';
+  const result = await run('password_accounts');
+  if (siteControls().hidden || list.hidden || revision !== siteControlsRevision
+      || tab !== state.activeTabId || url !== state.currentUrl) return;
+  if (!Array.isArray(result)) {
+    status.textContent = 'Не удалось прочитать сохранённые входы.';
+    return;
+  }
+  status.textContent = result.length ? '' : 'Для этого сайта нет сохранённых входов.';
+  renderLoginAccounts(accounts, result, tab, url);
+}
+
 function bindSiteUi() {
   const dialog = siteDialog();
   dialog.addEventListener('cancel', e => {
@@ -200,6 +285,13 @@ function bindSiteUi() {
     e.preventDefault();
     const request = activeSiteRequest;
     if (!request) return;
+    if (request.kind === 'authentication') {
+      finishSiteRequest('accept', { credentials: {
+        username: $('site-dialog-user').value,
+        password: $('site-dialog-password').value,
+      } });
+      return;
+    }
     finishSiteRequest(request.kind === 'permission' ? (request.persistent ? 'allow' : 'allow_once') : 'accept',
       { text: request.dialog === 'prompt' ? $('site-dialog-input').value : undefined });
   });
@@ -208,5 +300,11 @@ function bindSiteUi() {
   $('site-dialog-cancel').addEventListener('click', () => finishSiteRequest('cancel'));
   $('site-icon').addEventListener('click', openSiteControls);
   $('site-controls-close').addEventListener('click', dismissLayer);
+  $('site-logins-button').addEventListener('click', toggleSiteLogins);
+  $('site-data-clear').addEventListener('click', async () => {
+    const site = $('site-controls-origin').textContent;
+    if (!site || !await confirmAction('Очистить данные сайта?', site + ' · Будут удалены cookies и локальные данные. На сайте может потребоваться войти снова.', 'Очистить')) return;
+    if (await run('clear_current_site_data', { site })) toast('Данные сайта очищены. Обновите страницу.');
+  });
   for (const element of [confirmDialog, bookmarkEditor, groupEditor]) element.addEventListener('close', refreshSiteRequest);
 }

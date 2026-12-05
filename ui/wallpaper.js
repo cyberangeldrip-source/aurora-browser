@@ -5,7 +5,6 @@
   if (!canvas) return;
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  const light = document.documentElement.dataset.theme === 'light';
   const image = new Image();
   const imageUrl = new URL('aurora-glass.jpg', document.currentScript.src).href;
   const enabled = () => canvas.dataset.enabled === 'true' && !reduced.matches;
@@ -100,7 +99,7 @@
     drawnWidth = image.naturalWidth * cover;
     drawnHeight = image.naturalHeight * cover;
     left = (width - drawnWidth) * .5;
-    top = (height - drawnHeight) * (light ? .49 : .55);
+    top = (height - drawnHeight) * (document.documentElement.dataset.theme === 'light' ? .49 : .55);
     const density = Math.min(window.devicePixelRatio || 1, 1.3, Math.sqrt(1400000 / (width * height)));
     canvas.width = Math.max(1, Math.round(width * density));
     canvas.height = Math.max(1, Math.round(height * density));
@@ -162,6 +161,7 @@
   window.addEventListener('pageshow', start);
   reduced.addEventListener('change', start);
   new MutationObserver(start).observe(canvas, { attributeFilter: ['data-enabled'] });
+  new MutationObserver(resize).observe(document.documentElement, { attributeFilter: ['data-theme'] });
   image.addEventListener('load', start, { once: true });
   start();
 })();

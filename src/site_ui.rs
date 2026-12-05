@@ -1,16 +1,23 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    take_pwstr, ContextMenuRequestedEventHandler, GetNonDefaultPermissionSettingsCompletedHandler,
-    PermissionRequestedEventHandler, ScriptDialogOpeningEventHandler,
-    SetPermissionStateCompletedHandler,
+    take_pwstr, BasicAuthenticationRequestedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler,
+    ContextMenuRequestedEventHandler, GetNonDefaultPermissionSettingsCompletedHandler,
+    LaunchingExternalUriSchemeEventHandler, PermissionRequestedEventHandler,
+    ScriptDialogOpeningEventHandler, SetPermissionStateCompletedHandler,
 };
-use windows::core::{Interface, BOOL, HSTRING, PWSTR};
+use windows::core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::POINT;
+use windows::Win32::UI::Shell::{
+    AssocQueryStringW, ShellExecuteW, ASSOCF_IS_PROTOCOL, ASSOCSTR_FRIENDLYAPPNAME,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::{
     browser,
@@ -80,6 +87,8 @@ const PERMISSIONS: &[(COREWEBVIEW2_PERMISSION_KIND, &str, &str)] = &[
 #[derive(Clone, Serialize)]
 struct MenuRow {
     label: String,
+    #[serde(skip)]
+    name: String,
     command: Option<i32>,
     enabled: bool,
     checked: bool,
@@ -108,11 +117,21 @@ enum Content {
         dialog: &'static str,
         message: String,
         initial: String,
+        closing: bool,
+    },
+    External {
+        site: String,
+        application: String,
+    },
+    Authentication {
+        site: String,
+        encrypted: bool,
     },
     PageMenu {
         x: f64,
         y: f64,
         items: Vec<MenuRow>,
+        link: bool,
     },
 }
 
@@ -130,13 +149,16 @@ enum Native {
         ICoreWebView2PermissionRequestedEventArgs3,
     ),
     Script(ICoreWebView2ScriptDialogOpeningEventArgs),
-    PageMenu(ICoreWebView2ContextMenuRequestedEventArgs),
+    External(String),
+    Authentication(ICoreWebView2BasicAuthenticationRequestedEventArgs),
+    PageMenu(ICoreWebView2ContextMenuRequestedEventArgs, Option<String>),
 }
 
 struct Pending {
     request: SiteRequest,
     native: Native,
     deferral: ICoreWebView2Deferral,
+    expires: Instant,
 }
 
 thread_local! {
@@ -177,6 +199,7 @@ fn enqueue(
         request: SiteRequest { id, tab, content },
         native,
         deferral,
+        expires: Instant::now() + Duration::from_secs(60),
     };
     let rejected = PENDING.with_borrow_mut(|pending| {
         if pending.len() >= 24
@@ -191,23 +214,54 @@ fn enqueue(
         pending.push_back(item);
         None
     });
+    if rejected.is_none() {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            browser::defer(&handle, move |app| {
+                cancel_matching(&app, |item| item.id == id);
+            });
+        });
+    }
     match rejected {
         None if tab == active_tab(app) => {
             let handle = app.clone();
             browser::defer(&handle, move |app| {
                 if active_tab(&app) == tab {
-                    browser::media_fullscreen(&app, tab, false);
                     notify(&app);
                 }
             });
         }
-        Some(item) => item.complete("cancel", "", None),
+        Some(item) => {
+            let _ = item.complete(app, "cancel", "", None, None);
+        }
         _ => {}
     }
 }
 
 impl Pending {
-    fn complete(self, action: &str, text: &str, command: Option<i32>) {
+    fn complete(
+        self,
+        app: &AppHandle,
+        action: &str,
+        text: &str,
+        command: Option<i32>,
+        credentials: Option<Credentials>,
+    ) -> Result<(), String> {
+        let action = if self.expires > Instant::now() {
+            action
+        } else {
+            "cancel"
+        };
+        if action != "accept"
+            && matches!(self.request.content, Content::Script { closing: true, .. })
+        {
+            crate::windows::cancel_tab_close(self.request.tab);
+            crate::closing::cancel(app, self.request.tab);
+        }
+        let mut external = None;
+        let mut link = None;
+        let mut result = Ok(());
         unsafe {
             match self.native {
                 Native::Permission(args, extended) => {
@@ -239,7 +293,10 @@ impl Pending {
                     }
                     let _ = args.Accept();
                 }
-                Native::PageMenu(args) => {
+                Native::PageMenu(args, address) => {
+                    if matches!(action, "link_foreground" | "link_background") {
+                        link = address;
+                    }
                     if let (Some(command), Content::PageMenu { items, .. }) =
                         (command, self.request.content)
                     {
@@ -248,10 +305,37 @@ impl Pending {
                         }
                     }
                 }
+                Native::External(address) if action == "accept" => {
+                    external = url::Url::parse(&address).ok();
+                }
+                Native::Authentication(args) if action == "accept" => {
+                    if let Some(credentials) = credentials {
+                        if credentials.username.len() > 4096 || credentials.password.len() > 16384 {
+                            let _ = self.deferral.Complete();
+                            return Err("Слишком длинное имя пользователя или пароль".into());
+                        }
+                        result = (|| {
+                            let response = args.Response()?;
+                            response.SetUserName(&HSTRING::from(credentials.username.as_str()))?;
+                            response.SetPassword(&HSTRING::from(credentials.password.as_str()))?;
+                            args.SetCancel(false)
+                        })()
+                        .map_err(|error: windows::core::Error| error.to_string());
+                    }
+                }
                 _ => {}
             }
             let _ = self.deferral.Complete();
         }
+        if let Some(address) = link {
+            return browser::open_page_link(
+                app,
+                self.request.tab,
+                address,
+                action == "link_background",
+            );
+        }
+        external.as_ref().map_or(result, open_external)
     }
 }
 
@@ -266,7 +350,7 @@ fn cancel_matching(app: &AppHandle, matches: impl Fn(&SiteRequest) -> bool) {
     });
     if !canceled.is_empty() {
         for item in canceled {
-            item.complete("cancel", "", None);
+            let _ = item.complete(app, "cancel", "", None, None);
         }
         notify(app);
     }
@@ -278,6 +362,12 @@ pub fn cancel_tab(app: &AppHandle, tab: u32) {
 
 pub fn cancel_page_menu(app: &AppHandle) {
     cancel_matching(app, |item| matches!(item.content, Content::PageMenu { .. }));
+}
+
+pub fn cancel_external(app: &AppHandle, tab: u32) {
+    cancel_matching(app, |item| {
+        item.tab == tab && matches!(item.content, Content::External { .. })
+    });
 }
 
 pub fn cancel_all(app: &AppHandle) {
@@ -305,6 +395,7 @@ pub async fn resolve_site_request(
     action: String,
     text: Option<String>,
     command: Option<i32>,
+    credentials: Option<Credentials>,
 ) -> Result<(), String> {
     browser::on_main(app, move |app| {
         let active = active_tab(app);
@@ -316,12 +407,164 @@ pub async fn resolve_site_request(
         });
         if let Some(item) = item {
             let text: String = text.unwrap_or_default().chars().take(16384).collect();
-            item.complete(&action, &text, command);
+            let result = item.complete(app, &action, &text, command, credentials);
             notify(app);
+            return result;
         }
         Ok(())
     })
     .await
+}
+
+#[derive(serde::Deserialize, zeroize::ZeroizeOnDrop)]
+pub struct Credentials {
+    username: String,
+    password: String,
+}
+
+fn attach_authentication(
+    view: &ICoreWebView2,
+    app: &AppHandle,
+    tab: u32,
+) -> windows::core::Result<()> {
+    let handle = app.clone();
+    unsafe {
+        view.cast::<ICoreWebView2_10>()?
+            .add_BasicAuthenticationRequested(
+                &BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    args.SetCancel(true)?;
+                    let address = read_string(|out| args.Uri(out))?;
+                    let Some(site) = web_origin(&address) else {
+                        return Ok(());
+                    };
+                    let deferral = args.GetDeferral()?;
+                    let encrypted = site.starts_with("https://");
+                    enqueue(
+                        &handle,
+                        tab,
+                        Content::Authentication { site, encrypted },
+                        Native::Authentication(args),
+                        deferral,
+                    );
+                    Ok(())
+                })),
+                &mut 0,
+            )
+    }
+}
+
+fn application_name(scheme: &str) -> Option<String> {
+    let mut buffer = [0u16; 512];
+    let mut len = buffer.len() as u32;
+    unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_FRIENDLYAPPNAME,
+            &HSTRING::from(scheme),
+            PCWSTR::null(),
+            Some(PWSTR(buffer.as_mut_ptr())),
+            &mut len,
+        )
+        .ok()
+        .ok()?;
+    }
+    let name = String::from_utf16_lossy(buffer.get(..len.saturating_sub(1) as usize)?);
+    (!name.is_empty()).then_some(name)
+}
+
+fn open_external(address: &url::Url) -> Result<(), String> {
+    if !urls::external_protocol(address) {
+        return Err("Эта ссылка не поддерживается".into());
+    }
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            &HSTRING::from(address.as_str()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err("Windows не смогла открыть приложение для этой ссылки".into())
+    }
+}
+
+pub unsafe fn external_popup(
+    app: &AppHandle,
+    tab: u32,
+    origin: &url::Url,
+    url: &url::Url,
+    args: &ICoreWebView2NewWindowRequestedEventArgs,
+) -> windows::core::Result<()> {
+    unsafe { args.SetHandled(true)? };
+    if tab != active_tab(app) || !urls::is_web(origin) {
+        return Ok(());
+    }
+    let Some(application) = application_name(url.scheme()) else {
+        browser::emit(app, "au://notice", "Приложение для этой ссылки не найдено");
+        return Ok(());
+    };
+    let site = origin.origin().ascii_serialization();
+    let deferral = unsafe { args.GetDeferral()? };
+    enqueue(
+        app,
+        tab,
+        Content::External { site, application },
+        Native::External(url.as_str().to_owned()),
+        deferral,
+    );
+    Ok(())
+}
+
+pub unsafe fn attach_external(
+    view: &ICoreWebView2,
+    app: &AppHandle,
+    tab: u32,
+    handled: std::rc::Rc<Cell<bool>>,
+) -> windows::core::Result<()> {
+    let handle = app.clone();
+    let view = view.cast::<ICoreWebView2_18>()?;
+    unsafe {
+        view.add_LaunchingExternalUriScheme(
+            &LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                args.SetCancel(true)?;
+                handled.set(true);
+                let mut initiated = BOOL::default();
+                args.IsUserInitiated(&mut initiated)?;
+                if !initiated.as_bool() || active_tab(&handle) != tab {
+                    return Ok(());
+                }
+                let Some(site) = web_origin(&read_string(|out| args.InitiatingOrigin(out))?) else {
+                    return Ok(());
+                };
+                let address = read_string(|out| args.Uri(out))?;
+                let Ok(url) = url::Url::parse(&address) else {
+                    return Ok(());
+                };
+                if !urls::external_protocol(&url) {
+                    return Ok(());
+                }
+                let application = application_name(url.scheme())
+                    .unwrap_or_else(|| format!("Приложение Windows для {}", url.scheme()));
+                let deferral = args.GetDeferral()?;
+                enqueue(
+                    &handle,
+                    tab,
+                    Content::External { site, application },
+                    Native::External(address),
+                    deferral,
+                );
+                Ok(())
+            })),
+            &mut 0,
+        )
+    }
 }
 
 unsafe fn menu_rows(
@@ -373,6 +616,11 @@ unsafe fn menu_rows(
             }
             rows.push(MenuRow {
                 label,
+                name: if separator {
+                    String::new()
+                } else {
+                    read_string(|out| item.Name(out)).unwrap_or_default()
+                },
                 command,
                 enabled: enabled.as_bool(),
                 checked: checked.as_bool(),
@@ -385,6 +633,7 @@ unsafe fn menu_rows(
 }
 
 pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, tab: u32) {
+    let _ = attach_authentication(view, app, tab);
     unsafe {
         let handle = app.clone();
         let _ = view.add_PermissionRequested(
@@ -446,6 +695,8 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, tab: u32) {
                         .chars()
                         .take(4096)
                         .collect();
+                    let closing =
+                        dialog == "beforeunload" && crate::windows::tab_close_pending(tab);
                     let deferral = args.GetDeferral()?;
                     enqueue(
                         &handle,
@@ -455,10 +706,21 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, tab: u32) {
                             dialog,
                             message,
                             initial,
+                            closing,
                         },
                         Native::Script(args),
                         deferral,
                     );
+                    if closing && active_tab(&handle) != tab {
+                        browser::defer(&handle, move |app| {
+                            if crate::windows::tab_close_pending(tab) {
+                                if let Err(error) = browser::activate(&app, tab, false) {
+                                    browser::emit(&app, "au://notice", error);
+                                    cancel_tab(&app, tab);
+                                }
+                            }
+                        });
+                    }
                     Ok(())
                 })),
                 &mut 0,
@@ -475,20 +737,25 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, tab: u32) {
             let _ = context.add_ContextMenuRequested(
                 &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else { return Ok(()) };
-                    if active_tab(&handle) != tab
-                        || handle
-                            .state::<AppState>()
-                            .media_fullscreen
-                            .load(std::sync::atomic::Ordering::Relaxed)
-                            != 0
-                    {
+                    if active_tab(&handle) != tab {
                         return Ok(());
                     }
-                    let Ok(items) = menu_rows(&args.MenuItems()?, 0, &mut 1024) else {
+                    let Ok(mut items) = menu_rows(&args.MenuItems()?, 0, &mut 1024) else {
                         return Ok(());
                     };
                     if items.is_empty() {
                         return Ok(());
+                    }
+                    let target = args.ContextMenuTarget()?;
+                    let mut has_link = BOOL::default();
+                    target.HasLinkUri(&mut has_link)?;
+                    let link = has_link
+                        .as_bool()
+                        .then(|| read_string(|out| target.LinkUri(out)).ok())
+                        .flatten()
+                        .filter(|value| url::Url::parse(value).is_ok_and(|url| urls::is_web(&url)));
+                    if link.is_some() {
+                        items.retain(|item| item.name != "openLinkInNewWindow");
                     }
                     let mut point = POINT::default();
                     args.Location(&mut point)?;
@@ -504,8 +771,15 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, tab: u32) {
                         x: f64::from(point.x) / ratio,
                         y: f64::from(point.y) / ratio + strip,
                         items,
+                        link: link.is_some(),
                     };
-                    enqueue(&handle, tab, content, Native::PageMenu(args), deferral);
+                    enqueue(
+                        &handle,
+                        tab,
+                        content,
+                        Native::PageMenu(args, link),
+                        deferral,
+                    );
                     Ok(())
                 })),
                 &mut 0,
@@ -652,4 +926,125 @@ pub async fn set_site_permission(
         .recv()
         .await
         .unwrap_or_else(|| Err("Не удалось изменить разрешение сайта".into()))
+}
+
+#[tauri::command]
+pub async fn clear_current_site_data(app: AppHandle, site: String) -> Result<(), String> {
+    let (view, origin, _) = current_site(&app)?;
+    if site != origin {
+        return Err("Сайт изменился. Откройте настройки сайта ещё раз.".into());
+    }
+    let params = serde_json::json!({
+        "origin": origin,
+        "storageTypes": "cookies,local_storage,indexeddb,cache_storage,service_workers,storage_buckets,file_systems,websql"
+    }).to_string();
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    let label = view.label().to_owned();
+    view.with_webview(move |platform| unsafe {
+        let current = browser::active_webview(&app);
+        if current.as_ref().map(Webview::label) != Some(label.as_str()) {
+            let _ = send.try_send(Err("Вкладка изменилась".into()));
+            return;
+        }
+        let done = send.clone();
+        let result = (|| {
+            let native = platform
+                .controller()
+                .CoreWebView2()
+                .map_err(|error| error.to_string())?;
+            let actual =
+                read_string(|out| native.Source(out)).map_err(|error| error.to_string())?;
+            if web_origin(&actual).as_deref() != Some(site.as_str()) {
+                return Err("Сайт изменился".into());
+            }
+            let callback =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, _| {
+                    let _ = done.try_send(result.map_err(|error| error.to_string()));
+                    Ok(())
+                }));
+            native
+                .CallDevToolsProtocolMethod(
+                    windows::core::w!("Storage.clearDataForOrigin"),
+                    &HSTRING::from(params),
+                    &callback,
+                )
+                .map_err(|error| error.to_string())
+        })();
+        if result.is_err() {
+            let _ = send.try_send(result);
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    tokio::time::timeout(std::time::Duration::from_secs(8), receive.recv())
+        .await
+        .map_err(|_| "Очистка данных сайта не завершилась вовремя")?
+        .unwrap_or_else(|| Err("Вкладка закрыта".into()))
+}
+
+#[tauri::command]
+pub async fn clear_profile_site_data(
+    app: AppHandle,
+    cookies: bool,
+    storage: bool,
+    cache: bool,
+) -> Result<(), String> {
+    let mut kinds = COREWEBVIEW2_BROWSING_DATA_KINDS::default();
+    if cookies {
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES;
+    }
+    if storage {
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE;
+    }
+    if cache {
+        kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE;
+    }
+    if kinds == COREWEBVIEW2_BROWSING_DATA_KINDS::default() {
+        return Err("Выберите данные для очистки".into());
+    }
+    let view = {
+        let state = app.state::<AppState>();
+        let label = state
+            .store_guard()
+            .active()
+            .filter(|tab| !tab.private)
+            .map(|tab| tab.label.clone());
+        label
+            .and_then(|label| app.get_webview(&label))
+            .ok_or("Откройте обычную вкладку для очистки данных профиля")?
+    };
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    view.with_webview(move |platform| unsafe {
+        let completion = send.clone();
+        let result = (|| {
+            let profile = platform
+                .controller()
+                .CoreWebView2()?
+                .cast::<ICoreWebView2_13>()?
+                .Profile()?;
+            let mut private = BOOL::default();
+            profile.IsInPrivateModeEnabled(&mut private)?;
+            if private.as_bool() {
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_ACCESSDENIED,
+                    "Откройте обычную вкладку для очистки данных профиля",
+                ));
+            }
+            let callback = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                let _ = completion.try_send(result.map_err(|error| error.to_string()));
+                Ok(())
+            }));
+            profile
+                .cast::<ICoreWebView2Profile2>()?
+                .ClearBrowsingData(kinds, &callback)?;
+            Ok::<_, windows::core::Error>(())
+        })();
+        if let Err(error) = result {
+            let _ = send.try_send(Err(error.to_string()));
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    tokio::time::timeout(Duration::from_secs(30), receive.recv())
+        .await
+        .map_err(|_| "WebView2 ещё не подтвердил очистку данных")?
+        .unwrap_or_else(|| Err("WebView2 не подтвердил очистку данных".into()))
 }

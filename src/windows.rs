@@ -1,18 +1,120 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use tauri::{Manager, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{take_pwstr, *};
-use windows::core::{Interface, BOOL, PWSTR};
+use windows::core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL,
 };
 
 use crate::{browser, core::urls};
+
+struct CloseProbe {
+    target: url::Url,
+    navigation: Option<u64>,
+}
+
+thread_local! {
+    static CLOSE_PROBES: RefCell<HashMap<u32, CloseProbe>> = RefCell::new(HashMap::new());
+}
+
+pub fn close_probe_allowed(tab: u32, target: &url::Url) -> bool {
+    CLOSE_PROBES.with_borrow(|probes| {
+        probes
+            .get(&tab)
+            .is_some_and(|probe| probe.target == *target)
+    })
+}
+
+pub fn tab_close_pending(tab: u32) -> bool {
+    CLOSE_PROBES.with_borrow(|probes| probes.contains_key(&tab))
+}
+
+pub fn cancel_tab_close(tab: u32) {
+    CLOSE_PROBES.with_borrow_mut(|probes| probes.remove(&tab));
+}
+
+pub fn probe_tab_close(
+    app: &tauri::AppHandle,
+    tab: u32,
+    view: &Webview,
+) -> std::result::Result<(), String> {
+    if tab_close_pending(tab) {
+        return Ok(());
+    }
+    let mut random = [0; 8];
+    getrandom::fill(&mut random).map_err(|error| error.to_string())?;
+    let mut target = url::Url::parse("about:blank").expect("fixed URL");
+    target.set_fragment(Some(&format!(
+        "aurora-close-{:016x}",
+        u64::from_le_bytes(random)
+    )));
+    CLOSE_PROBES.with_borrow_mut(|probes| {
+        probes.insert(
+            tab,
+            CloseProbe {
+                target: target.clone(),
+                navigation: None,
+            },
+        );
+    });
+    if let Err(error) = view.navigate(target.clone()) {
+        cancel_tab_close(tab);
+        return Err(error.to_string());
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(65)).await;
+        browser::defer(&handle, move |app| {
+            if close_probe_allowed(tab, &target) {
+                cancel_tab_close(tab);
+                crate::site_ui::cancel_tab(&app, tab);
+                crate::closing::cancel(&app, tab);
+                browser::emit(
+                    &app,
+                    "au://notice",
+                    "Вкладка не закрылась. Повторите попытку.",
+                );
+            }
+        });
+    });
+    Ok(())
+}
+
+fn track_tab_close(tab: u32, target: Option<&url::Url>, navigation: u64) -> bool {
+    CLOSE_PROBES.with_borrow_mut(|probes| {
+        let Some(probe) = probes.get_mut(&tab) else {
+            return false;
+        };
+        if target == Some(&probe.target) {
+            probe.navigation = Some(navigation);
+            true
+        } else {
+            probes.remove(&tab);
+            false
+        }
+    })
+}
+
+fn finish_tab_probe(tab: u32, navigation: u64) -> Option<CloseProbe> {
+    CLOSE_PROBES.with_borrow_mut(|probes| {
+        if probes
+            .get(&tab)
+            .is_some_and(|probe| probe.navigation == Some(navigation))
+        {
+            probes.remove(&tab)
+        } else {
+            None
+        }
+    })
+}
 
 fn source(view: &ICoreWebView2) -> Option<url::Url> {
     let mut raw = PWSTR::null();
@@ -54,8 +156,16 @@ unsafe fn attach_events(
 
     let navigation = Rc::new(Cell::new(0));
     let changed_document = Rc::new(Cell::new(false));
+    let download_navigation = Rc::new(RefCell::new((None::<url::Url>, false)));
+    let external = Rc::new(Cell::new(false));
+    let external_handled = Rc::new(Cell::new(false));
+    let external_available =
+        crate::site_ui::attach_external(&view, app, id, external_handled.clone()).is_ok();
     let starting_navigation = navigation.clone();
     let starting_document = changed_document.clone();
+    let starting_external = external.clone();
+    let starting_external_handled = external_handled.clone();
+    let starting_download = download_navigation.clone();
     let start_app = app.clone();
     view.add_NavigationStarting(
         &NavigationStartingEventHandler::create(Box::new(move |_, args| {
@@ -64,6 +174,36 @@ unsafe fn attach_events(
                 args.NavigationId(&mut navigation_id)?;
                 if starting_navigation.replace(navigation_id) != navigation_id {
                     starting_document.set(false);
+                }
+                let mut raw = PWSTR::null();
+                args.Uri(&mut raw)?;
+                let target = url::Url::parse(&take_pwstr(raw)).ok();
+                let probing = tab_close_pending(id);
+                if track_tab_close(id, target.as_ref(), navigation_id) {
+                    return Ok(());
+                }
+                if probing {
+                    crate::closing::cancel(&start_app, id);
+                }
+                let is_external = target.as_ref().is_some_and(urls::external_protocol);
+                *starting_download.borrow_mut() = (target, false);
+                starting_external.set(is_external);
+                starting_external_handled.set(false);
+                if is_external {
+                    let mut initiated = BOOL::default();
+                    args.IsUserInitiated(&mut initiated)?;
+                    if !external_available || !initiated.as_bool() {
+                        starting_external_handled.set(true);
+                        args.SetCancel(true)?;
+                        if !external_available && initiated.as_bool() {
+                            browser::emit(
+                                &start_app,
+                                "au://notice",
+                                "Для открытия внешних приложений обновите WebView2",
+                            );
+                        }
+                    }
+                    return Ok(());
                 }
                 browser::set_loading(&start_app, id, true);
             }
@@ -78,11 +218,15 @@ unsafe fn attach_events(
         &SourceChangedEventHandler::create(Box::new(move |sender, args| {
             if let (Some(sender), Some(args)) = (sender, args) {
                 if let Some(url) = source(&sender) {
+                    if close_probe_allowed(id, &url) {
+                        return Ok(());
+                    }
                     let mut new_document = BOOL::default();
                     args.IsNewDocument(&mut new_document)?;
                     if new_document.as_bool() {
                         source_document.set(true);
                         crate::site_ui::cancel_tab(&address_app, id);
+                        crate::find::stop(id);
                     }
                     browser::source_changed(&address_app, id, &url, !new_document.as_bool());
                 }
@@ -120,12 +264,59 @@ unsafe fn attach_events(
     )?;
 
     let load_app = app.clone();
+    let completed_download = download_navigation.clone();
+    let completed_document = changed_document.clone();
     view.add_NavigationCompleted(
         &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
             if let (Some(sender), Some(args)) = (sender, args) {
                 let mut navigation_id = 0;
                 args.NavigationId(&mut navigation_id)?;
+                let closing = CLOSE_PROBES.with_borrow(|probes| {
+                    probes
+                        .get(&id)
+                        .is_some_and(|probe| probe.navigation == Some(navigation_id))
+                });
+                if closing {
+                    let mut success = BOOL::default();
+                    args.IsSuccess(&mut success)?;
+                    browser::defer(&load_app, move |app| {
+                        if let Some(probe) = finish_tab_probe(id, navigation_id) {
+                            let accepted = success.as_bool()
+                                && app.get_webview(&format!("tab-{id}")).is_some_and(|view| {
+                                    view.url().as_ref().is_ok_and(|url| url == &probe.target)
+                                });
+                            if accepted {
+                                crate::closing::accepted(&app, id);
+                            } else {
+                                crate::closing::cancel(&app, id);
+                            }
+                        }
+                    });
+                    return Ok(());
+                }
                 if navigation.get() != 0 && navigation.get() != navigation_id {
+                    return Ok(());
+                }
+                if external.replace(false) {
+                    browser::cancel_loading(&load_app, id);
+                    if !external_handled.replace(false)
+                        && load_app
+                            .state::<crate::core::store::AppState>()
+                            .store_guard()
+                            .tabs
+                            .active_id
+                            == id
+                    {
+                        browser::emit(
+                            &load_app,
+                            "au://notice",
+                            "Приложение для этой ссылки не найдено",
+                        );
+                    }
+                    return Ok(());
+                }
+                if completed_download.borrow().1 && !completed_document.get() {
+                    browser::download_replaces_navigation(&load_app, id);
                     return Ok(());
                 }
                 let mut success = BOOL::default();
@@ -133,21 +324,47 @@ unsafe fn attach_events(
                 if let Some(url) = source(&sender) {
                     if success.as_bool() {
                         browser::update_title(&load_app, id, &url, &title(&sender)?);
-                        browser::completed(&load_app, id, &url, true);
+                        browser::completed(&load_app, id, &url, None);
                     } else {
                         let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                         args.WebErrorStatus(&mut status)?;
-                        if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
-                            || (status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN
-                                && !changed_document.get())
+                        let mut http_status = 0;
+                        if let Ok(extended) =
+                            args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()
+                        {
+                            let _ = extended.HttpStatusCode(&mut http_status);
+                        }
+                        if navigation_was_interrupted(status, http_status, completed_document.get())
                         {
                             browser::cancel_loading(&load_app, id);
                         } else {
-                            browser::completed(&load_app, id, &url, false);
+                            browser::completed(&load_app, id, &url, Some(page_problem(status)));
                         }
                     }
                 }
             }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+
+    let process_app = app.clone();
+    view.add_ProcessFailed(
+        &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            args.ProcessFailedKind(&mut kind)?;
+            let (problem, replace) = match kind {
+                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => ("engine", true),
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => ("engine", false),
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                    ("unresponsive", false)
+                }
+                _ => return Ok(()),
+            };
+            browser::defer(&process_app, move |app| {
+                browser::engine_failed(&app, id, problem, replace)
+            });
             Ok(())
         })),
         &mut token,
@@ -181,9 +398,27 @@ unsafe fn attach_events(
         &mut token,
     )?;
 
+    let _ = crate::find::attach(&view, app, id);
     attach_shortcuts(&controller, app, false)?;
     attach_popups(&view, app, id, &mut token)?;
-    attach_downloads(&view, app, id, &mut token)?;
+    let download_app = app.clone();
+    attach_downloads(&view, app, id, &mut token, move |args| {
+        if changed_document.get() {
+            return;
+        }
+        let address = (|| {
+            let operation = unsafe { args.DownloadOperation() }.ok()?;
+            let mut raw = PWSTR::null();
+            unsafe { operation.Uri(&mut raw) }.ok()?;
+            url::Url::parse(&take_pwstr(raw)).ok()
+        })();
+        let mut current = download_navigation.borrow_mut();
+        if address.is_some() && current.0 == address {
+            current.1 = true;
+            drop(current);
+            browser::download_replaces_navigation(&download_app, id);
+        }
+    })?;
     crate::site_ui::attach(&view, app, id);
     if let Ok(icons) = view.cast::<ICoreWebView2_15>() {
         let icon_app = app.clone();
@@ -198,6 +433,109 @@ unsafe fn attach_events(
         );
     }
     Ok(())
+}
+
+fn navigation_was_interrupted(
+    status: COREWEBVIEW2_WEB_ERROR_STATUS,
+    http_status: i32,
+    changed_document: bool,
+) -> bool {
+    status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+        || (!changed_document
+            && (status == COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN
+                || (status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                    && (200..300).contains(&http_status))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_source_is_a_page_and_not_the_original_download_url() {
+        let url = |raw| url::Url::parse(raw).unwrap();
+        assert!(download_source_page(
+            url("https://e.invalid/file#here"),
+            url("https://e.invalid/file")
+        )
+        .is_none());
+        assert!(download_source_page(
+            url("https://user:password@e.invalid/page"),
+            url("https://e.invalid/file")
+        )
+        .is_none());
+        assert!(
+            download_source_page(url("file:///C:/test.html"), url("https://e.invalid/file"))
+                .is_none()
+        );
+        assert_eq!(
+            download_source_page(url("https://e.invalid/page"), url("https://e.invalid/file"))
+                .as_deref(),
+            Some("https://e.invalid/page")
+        );
+    }
+
+    #[test]
+    fn download_suggestion_leaves_an_existing_file_intact() {
+        let directory =
+            std::env::temp_dir().join(format!("aurora-download-path-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let existing = directory.join("report.txt");
+        std::fs::write(&existing, b"existing").unwrap();
+        assert_eq!(
+            free_download_path(&existing).unwrap(),
+            directory.join("report (1).txt")
+        );
+        assert_eq!(std::fs::read(&existing).unwrap(), b"existing");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn tab_close_requires_the_matching_target_and_navigation() {
+        let tab = 9;
+        let target = url::Url::parse("about:blank#aurora-close-test").unwrap();
+        CLOSE_PROBES.with_borrow_mut(|probes| {
+            probes.insert(
+                tab,
+                CloseProbe {
+                    target: target.clone(),
+                    navigation: None,
+                },
+            );
+        });
+        assert!(close_probe_allowed(tab, &target));
+        assert!(!close_probe_allowed(tab + 1, &target));
+        assert!(track_tab_close(tab, Some(&target), 42));
+        assert!(finish_tab_probe(tab, 41).is_none());
+        assert!(finish_tab_probe(tab, 42).is_some());
+        assert!(!tab_close_pending(tab));
+    }
+
+    #[test]
+    fn a_successful_response_without_a_new_document_can_be_a_download() {
+        let aborted = COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED;
+        assert!(navigation_was_interrupted(aborted, 200, false));
+        assert!(!navigation_was_interrupted(aborted, 0, false));
+        assert!(!navigation_was_interrupted(aborted, 200, true));
+        assert!(!navigation_was_interrupted(
+            COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED,
+            0,
+            false
+        ));
+    }
+}
+
+fn page_problem(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> &'static str {
+    match status {
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => "dns",
+        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => "offline",
+        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => "timeout",
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED => "tls",
+        _ => "connection",
+    }
 }
 
 unsafe fn attach_shortcuts(
@@ -323,6 +661,8 @@ fn shortcut(key: u32, ctrl: bool, alt: bool, shift: bool) -> Option<&'static str
         (0x44, true, false, false) => Some("bookmark"),
         (0x48, true, false, false) => Some("history"),
         (0x4A, true, false, false) => Some("downloads"),
+        (0x50, true, false, false) => Some("print"),
+        (0x46, true, false, false) => Some("find"),
         (0xBC, true, false, false) => Some("settings"),
         (0x09, true, false, false) => Some("next-tab"),
         (0x09, true, false, true) => Some("previous-tab"),
@@ -357,7 +697,7 @@ unsafe fn attach_popups(
 ) -> windows::core::Result<()> {
     let popup_app = app.clone();
     view.add_NewWindowRequested(
-        &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+        &NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else { return Ok(()) };
             let mut initiated = BOOL::default();
             args.IsUserInitiated(&mut initiated)?;
@@ -370,6 +710,14 @@ unsafe fn attach_popups(
             let Ok(url) = url::Url::parse(&raw) else {
                 return Ok(());
             };
+            if urls::external_protocol(&url) {
+                if let Some(origin) = sender.as_ref().and_then(source) {
+                    return crate::site_ui::external_popup(
+                        &popup_app, opener_id, &origin, &url, &args,
+                    );
+                }
+                return args.SetHandled(true);
+            }
             if !urls::is_web(&url) && raw != "about:blank" {
                 return Ok(());
             }
@@ -394,7 +742,7 @@ unsafe fn attach_popups(
             // Only windows created by web content may be closed by the site.
             if is_popup(opener_id) {
                 browser::defer(&close_app, move |app| {
-                    let _ = browser::close(&app, opener_id);
+                    let _ = crate::closing::tabs(&app, vec![opener_id]);
                 });
             }
             Ok(())
@@ -462,6 +810,90 @@ fn complete_popup(app: &tauri::AppHandle, opener_id: u32, address: String, key: 
 
 thread_local! {
     static ACTIVE_DOWNLOADS: RefCell<HashMap<u64, ICoreWebView2DownloadOperation>> = RefCell::new(HashMap::new());
+    static SAVE_PICKERS: RefCell<VecDeque<PendingSave>> = const { RefCell::new(VecDeque::new()) };
+    pub(crate) static DOWNLOAD_PICKER_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+struct PendingSave {
+    tab: u32,
+    args: ICoreWebView2DownloadStartingEventArgs,
+    deferral: ICoreWebView2Deferral,
+    suggestion: PathBuf,
+    source_page: Option<String>,
+}
+
+fn queue_download_picker(
+    app: &tauri::AppHandle,
+    tab: u32,
+    args: ICoreWebView2DownloadStartingEventArgs,
+    suggestion: PathBuf,
+    source_page: Option<String>,
+) -> windows::core::Result<()> {
+    unsafe {
+        args.SetHandled(true)?;
+        args.SetCancel(true)?;
+    }
+    if SAVE_PICKERS.with_borrow(|queue| queue.len() >= 8) {
+        browser::emit(
+            app,
+            "au://notice",
+            "Слишком много запросов на сохранение файла",
+        );
+        return Ok(());
+    }
+    let deferral = unsafe { args.GetDeferral()? };
+    SAVE_PICKERS.with_borrow_mut(|queue| {
+        queue.push_back(PendingSave {
+            tab,
+            args,
+            deferral,
+            suggestion,
+            source_page,
+        });
+    });
+    // The Windows picker pumps messages. Leave the WebView2 callback before showing it.
+    resume_download_pickers(app);
+    Ok(())
+}
+
+pub(crate) fn resume_download_pickers(app: &tauri::AppHandle) {
+    if SAVE_PICKERS.with_borrow(|queue| !queue.is_empty()) {
+        browser::defer(app, show_download_picker);
+    }
+}
+
+fn show_download_picker(app: tauri::AppHandle) {
+    if DOWNLOAD_PICKER_OPEN.with(Cell::get) {
+        return;
+    }
+    let Some(save) = SAVE_PICKERS.with_borrow_mut(VecDeque::pop_front) else {
+        return;
+    };
+    DOWNLOAD_PICKER_OPEN.with(|open| open.set(true));
+    let view_label = if save.tab == 0 {
+        "ui".to_owned()
+    } else {
+        format!("tab-{}", save.tab)
+    };
+    if app.get_webview(&view_label).is_some() {
+        let suggested = free_download_path(&save.suggestion).unwrap_or(save.suggestion);
+        let outcome = crate::windows_dialog::save_file(&app, &suggested).and_then(|path| {
+            let Some(path) = path.filter(|_| app.get_webview(&view_label).is_some()) else {
+                return Ok(());
+            };
+            download_parent(&path)?;
+            if download_path_in_use(&path) {
+                return Err("Этот файл уже загружается. Выберите другое имя.".into());
+            }
+            start_download(&app, save.tab, &save.args, path, save.source_page)
+        });
+        if let Err(message) = outcome {
+            browser::emit(&app, "au://notice", message);
+        }
+    }
+    let _ = unsafe { save.deferral.Complete() };
+    DOWNLOAD_PICKER_OPEN.with(|open| open.set(false));
+    resume_download_pickers(&app);
 }
 
 unsafe fn attach_downloads(
@@ -469,53 +901,176 @@ unsafe fn attach_downloads(
     app: &tauri::AppHandle,
     tab_id: u32,
     token: &mut i64,
+    on_start: impl Fn(&ICoreWebView2DownloadStartingEventArgs) + 'static,
 ) -> windows::core::Result<()> {
     use crate::core::store::AppState;
 
     let view = view.cast::<ICoreWebView2_4>()?;
     let app = app.clone();
     view.add_DownloadStarting(
-        &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        &DownloadStartingEventHandler::create(Box::new(move |sender, args| {
             let Some(args) = args else { return Ok(()) };
-            let operation = args.DownloadOperation()?;
-            let path = download_path(&operation).unwrap_or_default();
-            let (_, total) = download_size(&operation);
+            on_start(&args);
+            let source_page = sender.as_ref().and_then(source).and_then(|document| {
+                let operation = args.DownloadOperation().ok()?;
+                let mut uri = PWSTR::null();
+                operation.Uri(&mut uri).ok()?;
+                let download = url::Url::parse(&take_pwstr(uri)).ok()?;
+                download_source_page(document, download)
+            });
             let state = app.state::<AppState>();
-            let private = browser::is_private(&app, tab_id);
-            let id = state.downloads_guard().start(path, total, private);
-            let progress_app = app.clone();
-            operation.add_BytesReceivedChanged(
-                &BytesReceivedChangedEventHandler::create(Box::new(move |operation, _| {
-                    if let Some(operation) = operation {
-                        let (received, total) = download_size(&operation);
-                        progress_app
-                            .state::<AppState>()
-                            .downloads_guard()
-                            .progress(id, received, total);
-                    }
-                    Ok(())
-                })),
-                &mut 0,
-            )?;
-            let status_app = app.clone();
-            operation.add_StateChanged(
-                &StateChangedEventHandler::create(Box::new(move |operation, _| {
-                    if let Some(operation) = operation {
-                        update_download(&status_app, id, &operation)?;
-                    }
-                    Ok(())
-                })),
-                &mut 0,
-            )?;
-            ACTIVE_DOWNLOADS.with_borrow_mut(|items| items.insert(id, operation));
-            args.SetHandled(true)?;
-            state.save_downloads();
-            browser::emit(&app, "au://downloads", ());
-            browser::emit(&app, "au://notice", "Загрузка началась");
+            let (directory, ask) = {
+                let store = state.store_guard();
+                (
+                    store.settings.download_directory.clone(),
+                    store.settings.ask_download_location,
+                )
+            };
+            let mut raw = PWSTR::null();
+            args.ResultFilePath(&mut raw)?;
+            let suggested = std::path::PathBuf::from(take_pwstr(raw));
+            let requested = if directory.is_empty() {
+                suggested
+            } else if let Some(name) = suggested.file_name() {
+                std::path::Path::new(&directory).join(name)
+            } else {
+                suggested
+            };
+            if ask {
+                return queue_download_picker(&app, tab_id, args, requested, source_page);
+            }
+            if let Err(message) = free_download_path(&requested)
+                .and_then(|path| start_download(&app, tab_id, &args, path, source_page))
+            {
+                args.SetHandled(true)?;
+                args.SetCancel(true)?;
+                browser::emit(&app, "au://notice", message);
+            }
             Ok(())
         })),
         token,
     )
+}
+
+fn start_download(
+    app: &tauri::AppHandle,
+    tab: u32,
+    args: &ICoreWebView2DownloadStartingEventArgs,
+    path: PathBuf,
+    source_page: Option<String>,
+) -> std::result::Result<(), String> {
+    unsafe {
+        args.SetResultFilePath(&HSTRING::from(path.as_os_str()))
+            .and_then(|_| args.SetHandled(true))
+            .map_err(|error| error.to_string())?;
+    }
+    let operation = unsafe { args.DownloadOperation() }.map_err(|error| error.to_string())?;
+    let (_, total) = download_size(&operation);
+    let state = app.state::<crate::core::store::AppState>();
+    let id = state
+        .downloads_guard()
+        .start(path, total, browser::is_private(app, tab), source_page);
+    let progress_app = app.clone();
+    let status_app = app.clone();
+    unsafe {
+        let _ = operation.add_BytesReceivedChanged(
+            &BytesReceivedChangedEventHandler::create(Box::new(move |operation, _| {
+                if let Some(operation) = operation {
+                    let (received, total) = download_size(&operation);
+                    progress_app
+                        .state::<crate::core::store::AppState>()
+                        .downloads_guard()
+                        .progress(id, received, total);
+                }
+                Ok(())
+            })),
+            &mut 0,
+        );
+        let _ = operation.add_StateChanged(
+            &StateChangedEventHandler::create(Box::new(move |operation, _| {
+                if let Some(operation) = operation {
+                    update_download(&status_app, id, &operation)?;
+                }
+                Ok(())
+            })),
+            &mut 0,
+        );
+        args.SetCancel(false).map_err(|error| error.to_string())?;
+    }
+    ACTIVE_DOWNLOADS.with_borrow_mut(|items| items.insert(id, operation));
+    state.save_downloads();
+    browser::emit(app, "au://downloads", ());
+    browser::emit(app, "au://notice", "Загрузка началась");
+    Ok(())
+}
+
+fn download_source_page(mut document: url::Url, mut download: url::Url) -> Option<String> {
+    let address = urls::web_address_without_credentials(document.as_str())?;
+    document.set_fragment(None);
+    download.set_fragment(None);
+    (document != download).then_some(address)
+}
+
+fn download_parent(path: &Path) -> std::result::Result<&Path, String> {
+    path.parent()
+        .filter(|parent| path.is_absolute() && parent.is_dir())
+        .ok_or_else(|| "Папка для сохранения недоступна".into())
+}
+
+fn download_path_in_use(path: &Path) -> bool {
+    ACTIVE_DOWNLOADS.with_borrow(|items| {
+        items.values().filter_map(download_path).any(|used| {
+            used == path
+                || used
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&path.to_string_lossy())
+        })
+    })
+}
+
+fn free_download_path(requested: &Path) -> std::result::Result<PathBuf, String> {
+    let folder = download_parent(requested)?;
+    let stem = requested.file_stem().ok_or("Укажите имя файла")?;
+    for index in 0..1000 {
+        let candidate = if index == 0 {
+            requested.to_owned()
+        } else {
+            let mut name = stem.to_os_string();
+            name.push(format!(" ({index})"));
+            if let Some(extension) = requested.extension() {
+                name.push(".");
+                name.push(extension);
+            }
+            folder.join(name)
+        };
+        if !candidate.try_exists().map_err(|error| error.to_string())?
+            && !download_path_in_use(&candidate)
+        {
+            return Ok(candidate);
+        }
+    }
+    Err("Не удалось подобрать свободное имя файла".into())
+}
+
+pub fn open_download(path: &std::path::Path) -> std::result::Result<(), String> {
+    if !path.is_absolute() || !path.is_file() {
+        return Err("Файл загрузки недоступен".into());
+    }
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            &HSTRING::from(path.as_os_str()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err("Windows не смогла открыть файл".into())
+    }
 }
 
 fn download_path(operation: &ICoreWebView2DownloadOperation) -> Option<std::path::PathBuf> {
@@ -546,6 +1101,7 @@ fn update_download(
     let mut native_status = COREWEBVIEW2_DOWNLOAD_STATE::default();
     unsafe { operation.State(&mut native_status)? };
     let mut can_resume = BOOL::default();
+    let mut error = None;
     let status = match native_status {
         COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => Status::Complete,
         COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => {
@@ -557,7 +1113,33 @@ fn update_download(
             match reason {
                 COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED => Status::Paused,
                 COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => Status::Canceled,
-                _ => Status::Interrupted,
+                _ => {
+                    error = Some(match reason {
+                        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE => {
+                            "Недостаточно места на диске"
+                        }
+                        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED => {
+                            "Отказано в доступе к папке"
+                        }
+                        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY
+                        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS
+                        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED => {
+                            "Загрузка заблокирована проверкой безопасности"
+                        }
+                        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED => {
+                            "Нет подключения к сети"
+                        }
+                        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT => {
+                            "Истекло время ожидания ответа"
+                        }
+                        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN
+                        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED => {
+                            "Сервер отклонил запрос"
+                        }
+                        _ => "Не удалось получить или сохранить файл",
+                    });
+                    Status::Interrupted
+                }
             }
         }
         _ => Status::Running,
@@ -568,7 +1150,7 @@ fn update_download(
     {
         let mut downloads = state.downloads_guard();
         downloads.progress(id, received, total);
-        downloads.update(id, status, can_resume, download_path(operation));
+        downloads.update(id, status, can_resume, download_path(operation), error);
     }
     if status != Status::Running && status != Status::Paused && !can_resume {
         ACTIVE_DOWNLOADS.with_borrow_mut(|items| items.remove(&id));
@@ -604,7 +1186,7 @@ pub fn install_chrome_downloads(view: &Webview) {
         let controller = platform.controller();
         let _ = attach_shortcuts(&controller, &app, true);
         if let Ok(view) = controller.CoreWebView2() {
-            let _ = attach_downloads(&view, &app, 0, &mut 0);
+            let _ = attach_downloads(&view, &app, 0, &mut 0, |_| {});
         }
     });
 }
@@ -622,6 +1204,13 @@ pub fn action(view: &Webview, action: &str) -> tauri::Result<()> {
                     "forward" => native.GoForward(),
                     "reload" => native.Reload(),
                     "stop" => native.Stop(),
+                    "print" => match native.cast::<ICoreWebView2_16>() {
+                        Ok(print) => print.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER),
+                        Err(_) => native.ExecuteScript(
+                            windows::core::w!("window.print()"),
+                            None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+                        ),
+                    },
                     _ => Ok(()),
                 });
         if let Err(error) = result {

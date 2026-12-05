@@ -61,7 +61,7 @@ pub fn handle(app: &AppHandle, webview: &str, request: Request<Vec<u8>>) -> Resp
                 let tab = store.tabs.tabs.iter().find(|tab| tab.id == id);
                 (
                     tab.map(|tab| (tab.url.clone(), tab.favicon.clone())),
-                    store.settings.theme == "light",
+                    light_icon(&request, &store.settings.theme),
                 )
             };
             if let Some((address, image)) = tab {
@@ -110,7 +110,7 @@ pub fn handle(app: &AppHandle, webview: &str, request: Request<Vec<u8>>) -> Resp
                     .map(|entry| entry.url.clone())
             }
             .unwrap_or_default();
-            (address, store.settings.theme == "light")
+            (address, light_icon(&request, &store.settings.theme))
         };
         let (media_type, bytes) = site_icons::image(&state.data_dir, &address, light);
         let mut icon = response(StatusCode::OK, media_type, bytes.into_owned(), "no-store");
@@ -252,6 +252,37 @@ pub fn handle(app: &AppHandle, webview: &str, request: Request<Vec<u8>>) -> Resp
     }
 }
 
+fn light_icon(request: &Request<Vec<u8>>, theme: &str) -> bool {
+    theme == "light"
+        || (theme == "system"
+            && request
+                .uri()
+                .query()
+                .is_some_and(|query| query.split('&').any(|entry| entry == "theme=light")))
+}
+
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum HistoryPeriod {
+    Hour,
+    Day,
+    Week,
+    #[default]
+    All,
+}
+
+impl HistoryPeriod {
+    fn retain(self, entry: &crate::core::model::HistoryEntry, now: u64) -> bool {
+        let duration = match self {
+            Self::Hour => 3_600,
+            Self::Day => 86_400,
+            Self::Week => 604_800,
+            Self::All => return false,
+        };
+        entry.ts < now.saturating_sub(duration)
+    }
+}
+
 fn action(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     if request.method() != Method::POST || request.body().len() > 1024 {
         return json(
@@ -265,6 +296,8 @@ fn action(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
         token: String,
         action: String,
         id: Option<String>,
+        #[serde(default)]
+        period: HistoryPeriod,
     }
     let Ok(action) = serde_json::from_slice::<Action>(request.body()) else {
         return json(StatusCode::BAD_REQUEST, serde_json::json!({ "ok": false }));
@@ -281,9 +314,55 @@ fn action(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
             };
             store.history.retain(|entry| entry.id != id);
         }
-        "clear-history" => store.history.clear(),
+        "clear-history" => {
+            let now = crate::core::store::now_secs();
+            store
+                .history
+                .retain(|entry| action.period.retain(entry, now));
+            if matches!(action.period, HistoryPeriod::All) {
+                store.tabs.recently_closed.clear();
+                state.save_closed_tabs(&store);
+            }
+        }
         _ => return json(StatusCode::BAD_REQUEST, serde_json::json!({ "ok": false })),
     }
     state.save_history(&store);
-    json(StatusCode::OK, serde_json::json!({ "ok": true }))
+    drop(store);
+    match state.flush_saves() {
+        Ok(()) => {
+            crate::browser::sync(app);
+            json(StatusCode::OK, serde_json::json!({ "ok": true }))
+        }
+        Err(_) => json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({ "ok": false }),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::HistoryEntry;
+
+    #[test]
+    fn history_period_keeps_older_visits_and_rejects_unknown_periods() {
+        let now = 800_000;
+        let entry = |ts| HistoryEntry {
+            id: 1,
+            url: "https://example.invalid/".into(),
+            title: String::new(),
+            ts,
+        };
+        for (period, seconds) in [
+            (HistoryPeriod::Hour, 3_600),
+            (HistoryPeriod::Day, 86_400),
+            (HistoryPeriod::Week, 604_800),
+        ] {
+            assert!(period.retain(&entry(now - seconds - 1), now));
+            assert!(!period.retain(&entry(now - seconds), now));
+        }
+        assert!(!HistoryPeriod::All.retain(&entry(0), now));
+        assert!(serde_json::from_str::<HistoryPeriod>(r#""invalid""#).is_err());
+    }
 }

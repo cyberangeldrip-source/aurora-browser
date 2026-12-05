@@ -220,7 +220,14 @@ fn history(data: &PageData<'_>) -> String {
   <dialog id="clear-dialog" aria-labelledby="clear-title">
     <form method="dialog">
       <h2 id="clear-title">Очистить историю?</h2>
-      <p>Из списка будут удалены все посещения.</p>
+      <label class="history-period" for="history-period">Период
+        <select class="secondary" id="history-period">
+          <option value="hour">Последний час</option>
+          <option value="day">Последние 24 часа</option>
+          <option value="week">Последние 7 дней</option>
+          <option value="all">Всё время</option>
+        </select>
+      </label>
       <div><button class="secondary" value="cancel" autofocus>Отмена</button><button class="secondary danger" value="clear">Очистить</button></div>
     </form>
   </dialog>

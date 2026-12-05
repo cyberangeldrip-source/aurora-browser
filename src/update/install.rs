@@ -121,7 +121,7 @@ pub(super) fn prepare(
     release: Release,
     profile: String,
     progress: impl FnMut(u64),
-) -> io::Result<()> {
+) -> io::Result<PathBuf> {
     let exe = current_exe()?;
     if exe
         .file_name()
@@ -144,16 +144,24 @@ pub(super) fn prepare(
         write_json(&stage.join(PLAN), &Plan { profile })?;
         let worker = stage.join(WORKER);
         fs::copy(exe, &worker)?;
-        Command::new(worker)
-            .arg("--apply-update")
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
-        Ok(())
+        Ok(stage.clone())
     })();
     if result.is_err() {
         clean(&stage);
     }
     result
+}
+
+pub(super) fn discard(stage: &Path) {
+    clean(stage);
+}
+
+pub(super) fn start_worker(stage: &Path) -> io::Result<()> {
+    Command::new(stage.join(WORKER))
+        .arg("--apply-update")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
+    Ok(())
 }
 
 fn replace(source: &Path, destination: &Path) -> io::Result<()> {
@@ -211,9 +219,56 @@ fn replace_aurora(
             "Версия Aurora изменилась. Проверьте обновления ещё раз",
         ));
     }
+    if let Err(error) = fs::remove_file(stage.join(READY)) {
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
     fs::copy(exe, stage.join(BACKUP))?;
     replace(&payload, exe)?;
     Ok(release)
+}
+
+fn wait_for_startup(mut child: Child, ready: &Path, timeout: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if ready.is_file() {
+            return Ok(());
+        }
+        let failure = match child.try_wait() {
+            Ok(Some(_)) => return Err(invalid("Новая версия завершилась до открытия окна")),
+            Ok(None) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(125));
+                continue;
+            }
+            Ok(None) => invalid("Новая версия не открыла рабочее окно вовремя"),
+            Err(error) => error,
+        };
+        if let Err(error) = child.kill() {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                return Err(error);
+            }
+        }
+        child.wait()?;
+        return Err(failure);
+    }
+}
+
+fn confirm_or_restore(
+    directory: &Path,
+    stage: &Path,
+    exe: &Path,
+    start: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Option<io::Error>> {
+    let failure = match start() {
+        Ok(()) => return Ok(None),
+        Err(error) => error,
+    };
+    let _lock = exclusive(directory)?;
+    replace(&stage.join(BACKUP), exe)?;
+    Ok(Some(io::Error::other(format!(
+        "{failure}. Восстановлена предыдущая версия"
+    ))))
 }
 
 pub fn apply_worker() -> io::Result<()> {
@@ -240,29 +295,16 @@ pub fn apply_worker() -> io::Result<()> {
         version: release.manifest.version,
         error: None,
     };
-    let failure = match restart(&exe, stage, &plan, &report) {
-        Ok(mut child) => {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            loop {
-                if stage.join(READY).is_file() || Instant::now() >= deadline {
-                    return Ok(());
-                }
-                if child.try_wait()?.is_some() {
-                    break invalid("Новая версия завершилась до открытия окна. Восстановлена предыдущая версия");
-                }
-                thread::sleep(Duration::from_millis(125));
-            }
-        }
-        Err(error) => error,
-    };
-    {
-        let _lock = exclusive(directory)?;
-        replace(&stage.join(BACKUP), &exe)?;
+    if let Some(failure) = confirm_or_restore(directory, stage, &exe, || {
+        let child = restart(&exe, stage, &plan, &report)?;
+        wait_for_startup(child, &stage.join(READY), Duration::from_secs(30))
+    })? {
+        report_failure(&exe, stage, &plan, failure)?;
     }
-    report_failure(&exe, stage, &plan, failure)
+    Ok(())
 }
 
-fn result_directory() -> Option<PathBuf> {
+pub(super) fn result_directory() -> Option<PathBuf> {
     let mut args = env::args_os().skip(1);
     let mut argument: OsString = args.next()?;
     if argument == "--profile" {
@@ -277,8 +319,7 @@ fn result_directory() -> Option<PathBuf> {
     Some(parent(&current_exe().ok()?).ok()?.join(name))
 }
 
-pub(super) fn read_result() -> Option<Report> {
-    let stage = result_directory()?;
+pub(super) fn read_result(stage: PathBuf) -> Option<Report> {
     let report: Report = load_json(&stage.join(REPORT)).ok()?;
     if report.error.is_none() && report.version != APP_VERSION {
         return None;
@@ -293,4 +334,70 @@ pub(super) fn read_result() -> Option<Report> {
         }
     });
     Some(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_child_fixture() {
+        let Some(mode) = env::var_os("AURORA_TEST_UPDATE_CHILD") else {
+            return;
+        };
+        match mode.to_str() {
+            Some("ready") => {
+                let ready = env::var_os("AURORA_TEST_UPDATE_READY").unwrap();
+                File::create(ready).unwrap();
+            }
+            Some("timeout") => thread::sleep(Duration::from_secs(8)),
+            Some("early") => {}
+            _ => panic!("unknown test child mode"),
+        }
+    }
+
+    #[test]
+    fn startup_verification_keeps_ready_build_and_restores_early_exit_or_timeout() {
+        for mode in ["ready", "early", "timeout"] {
+            let token = getrandom::u64().unwrap();
+            let directory = env::temp_dir().join(format!("aurora-update-test-{token:016x}"));
+            let stage = directory.join("stage");
+            fs::create_dir_all(&stage).unwrap();
+            let exe = directory.join(ARTIFACT);
+            let ready = stage.join(READY);
+            fs::write(&exe, b"candidate build").unwrap();
+            fs::write(stage.join(BACKUP), b"previous build").unwrap();
+
+            let outcome = confirm_or_restore(&directory, &stage, &exe, || {
+                let child = Command::new(env::current_exe()?)
+                    .args(["--exact", "update::install::tests::startup_child_fixture"])
+                    .env("AURORA_TEST_UPDATE_CHILD", mode)
+                    .env("AURORA_TEST_UPDATE_READY", &ready)
+                    .stdout(std::process::Stdio::null())
+                    .spawn()?;
+                let timeout = if mode == "timeout" {
+                    Duration::from_millis(100)
+                } else {
+                    Duration::from_secs(4)
+                };
+                wait_for_startup(child, &ready, timeout)
+            })
+            .unwrap();
+
+            if mode == "ready" {
+                assert!(outcome.is_none());
+                assert_eq!(fs::read(&exe).unwrap(), b"candidate build");
+            } else {
+                let notice = outcome.unwrap().to_string();
+                assert!(notice.contains("Восстановлена предыдущая версия"));
+                assert!(notice.contains(if mode == "early" {
+                    "завершилась до открытия окна"
+                } else {
+                    "не открыла рабочее окно вовремя"
+                }));
+                assert_eq!(fs::read(&exe).unwrap(), b"previous build");
+            }
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
 }

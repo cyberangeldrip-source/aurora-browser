@@ -189,6 +189,8 @@ svg { display: block; width: 19px; height: 19px; flex: none; }
 .delete-button svg { width: 15px; height: 15px; }
 dialog { color: var(--text); background: var(--bg); border: 1px solid var(--edge); border-radius: 14px; padding: 18px; }
 .history-page dialog { width: min(370px, calc(100vw - 36px)); border-radius: 23px; padding: 19px; }
+.history-period { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0; }
+.history-period select { color: inherit; font: inherit; max-width: 100%; }
 dialog::backdrop { background: rgb(8 6 26 / .27); }
 :root:not(.no-motion) .history-page dialog[open] { animation: history-confirm 175ms cubic-bezier(.18,.82,.24,1); }
 @keyframes history-confirm { from { opacity: 0; transform: translateY(5px) scale(.97); } }

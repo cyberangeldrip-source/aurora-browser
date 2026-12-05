@@ -10,6 +10,7 @@
   <script src="liquid.js" defer></script>
   <script src="update.js" defer></script>
   <script src="site-ui.js" defer></script>
+  <script src="find.js" defer></script>
   <script src="welcome.js" defer></script>
   <script src="strip.js" defer></script>
   <script src="manage.js" defer></script>
@@ -41,7 +42,7 @@
         <button type="button" class="icon-button" hidden id="toolbar-newtab" data-icon="plus" data-command="newtab" title="Новая вкладка (Ctrl+T)"></button>
       </div>
       <form id="omnibox" role="search">
-        <button type="button" class="icon-button" id="site-icon" title="Разрешения сайта" aria-label="Разрешения сайта" aria-expanded="false" aria-controls="site-controls" disabled></button>
+        <button type="button" class="icon-button" id="site-icon" title="Данные и разрешения сайта" aria-label="Данные и разрешения сайта" aria-expanded="false" aria-controls="site-controls" disabled></button>
         <input id="address" role="combobox" aria-label="Поиск или адрес" placeholder="Поиск или адрес" type="text" autocomplete="off" spellcheck="false" aria-controls="suggest" aria-expanded="false" aria-autocomplete="list">
         <button type="button" class="icon-button star" id="bookmark" data-icon="star" title="Добавить в закладки (Ctrl+D)" aria-pressed="false"></button>
         <div class="progress" id="progress" hidden></div>
@@ -61,7 +62,26 @@
   </header>
 
   <div id="overlay-backdrop" hidden></div>
+  <section id="page-problem" aria-labelledby="page-problem-title" hidden>
+    <article id="page-problem-card" class="glass">
+      <span data-icon="alert" class="problem-glyph" aria-hidden="true"></span>
+      <h2 id="page-problem-title"></h2>
+      <p id="page-problem-address" dir="ltr"></p>
+      <div class="button-row">
+        <button id="page-problem-back" type="button" class="pill" data-action="back">Назад</button>
+        <button type="button" class="pill update-primary" data-action="reload">Повторить</button>
+      </div>
+    </article>
+  </section>
   <div id="suggest" class="glass" role="listbox" aria-label="Подсказки" hidden><div id="suggest-items"></div></div>
+  <form id="find-panel" class="glass" role="search" aria-label="Поиск на странице" hidden>
+    <span data-icon="search" class="find-glyph" aria-hidden="true"></span>
+    <input id="find-query" type="search" autocomplete="off" maxlength="512" placeholder="Найти на странице" aria-label="Найти на странице">
+    <output id="find-count" aria-live="polite"></output>
+    <button id="find-previous" type="button" class="icon-button" data-icon="up" title="Предыдущее совпадение" disabled></button>
+    <button id="find-next" type="submit" class="icon-button" data-icon="down" title="Следующее совпадение" disabled></button>
+    <button id="find-close" type="button" class="icon-button" data-icon="close" title="Закрыть поиск"></button>
+  </form>
   <section id="bookmark-menu" class="menu glass" aria-label="Папка закладок" hidden><div class="menu-items" id="bookmark-menu-items"></div></section>
   <div id="tab-context" class="menu glass" role="menu" aria-label="Действия с вкладкой" hidden>
     <div class="menu-items"></div>
@@ -74,13 +94,19 @@
   </div>
   <section id="site-controls" class="menu glass" aria-labelledby="site-controls-title" hidden>
     <header class="downloads-head">
-      <h2 id="site-controls-title">Разрешения сайта</h2>
+      <h2 id="site-controls-title">Данные и разрешения сайта</h2>
       <button type="button" class="icon-button" id="site-controls-close" data-icon="close" title="Закрыть"></button>
     </header>
     <div class="menu-items site-controls-body">
       <p class="site-origin" id="site-controls-origin" dir="ltr"></p>
       <p class="muted" id="site-controls-status" role="status"></p>
       <div id="site-controls-list"></div>
+      <button type="button" class="pill" id="site-logins-button" aria-expanded="false" aria-controls="site-logins" hidden>Сохранённые входы</button>
+      <div id="site-logins" class="collection" hidden>
+        <p id="site-logins-status" class="muted" role="status"></p>
+        <div id="site-login-accounts"></div>
+      </div>
+      <div class="button-row"><button type="button" class="pill danger" id="site-data-clear">Очистить данные сайта</button></div>
     </div>
   </section>
   <div id="menu" class="menu glass" aria-label="Меню Aurora" hidden>
@@ -92,6 +118,7 @@
       <hr>
       <button type="button" data-command="bookmarks" data-icon="star">Закладки</button>
       <button type="button" data-command="history" data-icon="history">История <kbd>Ctrl+H</kbd></button>
+      <button type="button" id="find-menu" data-command="find" data-icon="search">Найти на странице <kbd>Ctrl+F</kbd></button>
       <button type="button" data-command="downloads" data-icon="download">Загрузки <kbd>Ctrl+J</kbd></button>
       <hr>
       <div class="menu-zoom">
@@ -101,6 +128,7 @@
         <button type="button" data-action="zoom-in" data-icon="plus" title="Увеличить страницу"></button>
       </div>
       <button type="button" data-command="fullscreen" data-icon="fullscreen">Во весь экран <kbd>F11</kbd></button>
+      <button type="button" data-command="print" data-icon="print">Печать <kbd>Ctrl+P</kbd></button>
       <button type="button" data-command="settings" data-icon="settings">Настройки <kbd>Ctrl+,</kbd></button>
       <button type="button" id="update-menu-button" data-icon="update" hidden>Обновления Aurora</button>
       <button type="button" data-command="transfer" data-icon="import">Перенос данных</button>
@@ -163,6 +191,8 @@
         <header class="panel-head"><h1 id="panel-title">Настройки</h1><button type="button" class="icon-button" id="panel-close" data-icon="close" title="Закрыть (Esc)"></button></header>
         <div class="panel-body" id="panel-body">
           <div class="view" id="view-settings">
+            <input id="settings-filter" class="filter-input" type="search" aria-label="Поиск по настройкам" placeholder="Поиск по настройкам">
+            <p id="settings-filter-empty" class="muted" role="status" hidden>Настройки не найдены.</p>
             <div class="system-settings" id="system-settings" hidden>
               <h2>Интеграция с Windows</h2>
               <div class="settings-card">
@@ -184,7 +214,7 @@
             </div>
             <h2>Внешний вид</h2>
             <div class="settings-card">
-              <label class="setting-row" for="theme"><span>Тема</span><select id="theme" data-setting="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option></select></label>
+              <label class="setting-row" for="theme"><span>Тема</span><select id="theme" data-setting="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option><option value="system">Как в системе</option></select></label>
               <div class="setting-row"><label for="accent">Цвет акцента</label><div id="swatches"><input type="color" id="accent" data-setting="accent" aria-label="Свой цвет"></div></div>
               <label class="setting-row" for="glass-opacity"><span>Плотность стекла</span><input type="range" id="glass-opacity" data-setting="glass_opacity" min=".05" max=".45" step=".01"></label>
               <label class="setting-row" for="blur-strength"><span>Размытие</span><input type="range" id="blur-strength" data-setting="blur_strength" min="4" max="64" step="1"></label>
@@ -214,11 +244,40 @@
               <input type="file" id="import-file" accept=".json,application/json" hidden>
               <textarea id="data-io" rows="3" aria-label="Данные Aurora в формате JSON" placeholder="Вставьте JSON или откройте файл"></textarea>
             </div>
+            <h2>Загрузки</h2>
+            <div class="settings-card">
+              <div class="setting-row download-directory-row">
+                <label for="download-directory">Папка загрузок</label>
+                <div class="download-directory-choice">
+                  <input type="text" id="download-directory" data-setting="download_directory" placeholder="Папка «Загрузки» Windows" readonly>
+                  <button type="button" class="pill" id="choose-download-directory">Выбрать</button>
+                  <button type="button" class="icon-button" id="reset-download-directory" data-icon="reload" title="Использовать системную папку загрузок"></button>
+                </div>
+              </div>
+              <label class="setting-row" for="ask-download-location"><span>Спрашивать, куда сохранять файлы</span><input type="checkbox" class="switch" id="ask-download-location" data-setting="ask_download_location"></label>
+            </div>
+            <section id="profile-data-cleanup" hidden>
+              <h2>Данные сайтов</h2>
+              <div class="settings-card transfer-card">
+                <div class="transfer-options">
+                  <label><input id="cleanup-cookies" type="checkbox"> Cookies</label>
+                  <label><input id="cleanup-storage" type="checkbox"> Локальные данные сайтов</label>
+                  <label><input id="cleanup-cache" type="checkbox"> Кэш</label>
+                </div>
+                <button type="button" class="pill danger" id="cleanup-site-data" disabled>Очистить выбранное</button>
+              </div>
+            </section>
           </div>
 
           <div class="view" id="view-tabs" hidden>
             <div class="button-row"><button type="button" class="pill" data-command="newtab">Новая вкладка</button><button type="button" class="pill" data-command="reopen">Вернуть закрытую</button></div>
+            <input class="filter-input" type="search" id="tab-filter" aria-label="Поиск по вкладкам" placeholder="Поиск по вкладкам">
+            <p id="tab-filter-empty" class="muted" role="status" hidden>Открытые вкладки не найдены.</p>
             <div class="collection" id="tab-items"></div>
+            <section id="closed-tab-section" hidden>
+              <h2>Недавно закрытые</h2>
+              <div class="collection" id="closed-tab-items"></div>
+            </section>
           </div>
           <div class="view" id="view-bookmarks" hidden>
             <input class="filter-input" type="search" id="bookmark-filter" aria-label="Поиск по закладкам" placeholder="Поиск по закладкам">
@@ -231,6 +290,7 @@
                 <label for="migration-source">Профиль браузера</label>
                 <select id="migration-source"><option value="">Поиск браузеров…</option></select>
                 <button type="button" class="pill" id="migration-rescan">Обновить</button>
+                <button type="button" class="pill" id="migration-choose" hidden>Выбрать папку…</button>
               </div>
               <div class="transfer-options">
                 <label><input type="checkbox" id="migration-tabs" checked> Вкладки</label>
@@ -239,7 +299,11 @@
                 <label><input type="checkbox" id="migration-downloads" checked> Журнал загрузок</label>
                 <label><input type="checkbox" id="migration-retention" checked> Сохранить старые посещения</label>
               </div>
-              <button type="button" class="pill" id="migration-start" disabled>Перенести выбранное</button>
+              <div class="button-row">
+                <button type="button" class="pill" id="migration-preview" disabled>Предпросмотр</button>
+                <button type="button" class="pill" id="migration-start" disabled>Перенести выбранное</button>
+                <button type="button" class="pill" id="migration-retry" hidden>Повторить пропущенное</button>
+              </div>
               <p class="muted transfer-status" id="migration-status" role="status" hidden></p>
             </section>
             <section class="settings-card transfer-card">
@@ -313,6 +377,24 @@
               <dt>Движок страниц</dt><dd id="engine-name"></dd>
               <dt>Каталог данных</dt><dd id="data-dir"></dd>
             </dl>
+            <h2>Сообщить о проблеме</h2>
+            <section class="settings-card transfer-card" aria-label="Диагностика">
+              <label for="support-category">Что случилось?</label>
+              <select id="support-category" class="filter-input">
+                <option value="Другое">Другое</option>
+                <option value="Сайт не работает">Сайт не работает</option>
+                <option value="Окно или вкладка зависает">Окно или вкладка зависает</option>
+                <option value="Визуальная проблема">Визуальная проблема</option>
+                <option value="Загрузки">Загрузки</option>
+                <option value="Перенос данных">Перенос данных</option>
+              </select>
+              <label for="support-report">Текст отчёта</label>
+              <textarea id="support-report" rows="4" readonly></textarea>
+              <div class="button-row">
+                <button type="button" class="pill" id="support-copy" disabled>Скопировать отчёт</button>
+                <button type="button" class="pill" id="support-open">Открыть GitHub Issues</button>
+              </div>
+            </section>
             <h2>Горячие клавиши</h2>
             <dl class="settings-card details">
               <dt>Новая вкладка / закрыть</dt><dd>Ctrl+T / Ctrl+W</dd>
@@ -324,6 +406,7 @@
               <dt>Обновить</dt><dd>Ctrl+R</dd>
               <dt>Масштаб страницы</dt><dd>Ctrl+«+» / «−» / «0»</dd>
               <dt>История / загрузки</dt><dd>Ctrl+H / Ctrl+J</dd>
+              <dt>Печать</dt><dd>Ctrl+P</dd>
             </dl>
             <div class="button-row"><button type="button" class="pill" data-command="devtools">Инструменты разработчика</button></div>
           </div>
@@ -365,14 +448,16 @@
       </div>
     </form>
   </dialog>
-  <dialog id="site-dialog" class="glass quick-dialog" aria-labelledby="site-dialog-title" aria-describedby="site-dialog-origin">
+  <dialog id="site-dialog" class="glass quick-dialog" aria-labelledby="site-dialog-title" aria-describedby="site-dialog-origin site-dialog-message">
     <form class="bookmark-editor">
       <div class="site-dialog-heading">
-        <span data-icon="lock" aria-hidden="true"></span>
+        <span id="site-dialog-icon" data-icon="globe" aria-hidden="true"></span>
         <div><h2 id="site-dialog-title"></h2><p class="site-origin" id="site-dialog-origin" dir="ltr"></p></div>
       </div>
       <p class="site-dialog-message" id="site-dialog-message" dir="auto" hidden></p>
       <label id="site-dialog-input-row" hidden>Ответ<input id="site-dialog-input" class="filter-input" autocomplete="off" maxlength="16384"></label>
+      <label id="site-dialog-user-row" hidden>Имя пользователя<input id="site-dialog-user" class="filter-input" autocomplete="off" maxlength="1024"></label>
+      <label id="site-dialog-password-row" hidden>Пароль<input id="site-dialog-password" type="password" class="filter-input" autocomplete="off" maxlength="4096"></label>
       <div class="button-row site-dialog-actions">
         <button type="button" class="pill" id="site-dialog-block" hidden>Блокировать</button>
         <button type="button" class="pill" id="site-dialog-cancel">Отмена</button>
@@ -435,6 +520,8 @@
             <div id="welcome-fields" class="welcome-fields"></div>
             <label class="welcome-retention" id="welcome-retention-row" hidden><input type="checkbox" id="welcome-retention"> Сохранить посещения старше срока хранения Aurora</label>
             <div class="welcome-actions welcome-file-actions">
+              <button type="button" class="pill" id="welcome-source-folder" hidden>Выбрать папку…</button>
+              <button type="button" class="pill" id="welcome-preview" disabled>Предпросмотр</button>
               <button type="button" class="pill" id="welcome-import" data-icon="import" disabled>Перенести выбранное</button>
               <button type="button" class="pill" id="welcome-html">Закладки HTML</button>
               <button type="button" class="pill" id="welcome-csv" title="Выбрать CSV, экспортированный из менеджера паролей исходного браузера">Пароли CSV</button>

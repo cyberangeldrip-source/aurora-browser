@@ -119,23 +119,23 @@ pub fn set_loading(app: &AppHandle, id: u32, loading: bool) {
         tab.loading = loading;
         if loading {
             tab.failed = false;
+            tab.problem = None;
         }
     }
     sync(app);
 }
 
-pub fn completed(app: &AppHandle, id: u32, url: &url::Url, success: bool) {
+pub fn completed(app: &AppHandle, id: u32, url: &url::Url, problem: Option<&'static str>) {
+    let success = problem.is_none();
     update_source(app, id, url, false, false);
     let state = app.state::<AppState>();
-    let mut active = false;
     let mut private = false;
     {
         let mut store = state.store_guard();
-        let active_id = store.tabs.active_id;
         if let Some(tab) = store.tab_mut(id) {
             tab.loading = false;
             tab.failed = !success;
-            active = active_id == id;
+            tab.problem = problem;
             private = tab.private;
             let title = tab.title.clone();
             if success && !private && store.push_history(url.as_str(), &title) {
@@ -154,11 +154,32 @@ pub fn completed(app: &AppHandle, id: u32, url: &url::Url, success: bool) {
                 let _ = view.eval(&script);
             }
         }
-    } else if !success && active {
-        emit(app, "au://notice", "Не удалось загрузить страницу");
     }
 }
 
+#[cfg(windows)]
+pub fn engine_failed(app: &AppHandle, id: u32, problem: &'static str, replace: bool) {
+    let state = app.state::<AppState>();
+    let label = {
+        let mut store = state.store_guard();
+        let Some(tab) = store.tab_mut(id) else { return };
+        tab.failed = true;
+        tab.problem = Some(problem);
+        tab.loading = false;
+        tab.label.clone()
+    };
+    crate::site_ui::cancel_tab(app, id);
+    crate::find::stop(id);
+    media_fullscreen(app, id, false);
+    if replace {
+        crate::find::detach(id);
+        if let Some(view) = app.get_webview(&label) {
+            let _ = view.close();
+        }
+        let _ = layout::relayout(app);
+    }
+    sync(app);
+}
 pub fn history_changed(app: &AppHandle, id: u32, back: bool, forward: bool) {
     {
         let state = app.state::<AppState>();
@@ -179,6 +200,23 @@ pub fn source_changed(app: &AppHandle, id: u32, url: &url::Url, same_document: b
 
 pub fn cancel_loading(app: &AppHandle, id: u32) {
     set_loading(app, id, false);
+}
+
+#[cfg(windows)]
+pub fn download_replaces_navigation(app: &AppHandle, id: u32) {
+    let state = app.state::<AppState>();
+    let mut store = state.store_guard();
+    let Some(tab) = store.tab_mut(id) else { return };
+    if matches!(tab.problem, Some("engine" | "unresponsive" | "tls"))
+        || (!tab.loading && !tab.failed)
+    {
+        return;
+    }
+    tab.loading = false;
+    tab.failed = false;
+    tab.problem = None;
+    drop(store);
+    sync(app);
 }
 
 pub fn media_fullscreen(app: &AppHandle, tab_id: u32, entering: bool) {
@@ -210,6 +248,7 @@ pub fn media_fullscreen(app: &AppHandle, tab_id: u32, entering: bool) {
         let _ = window.set_fullscreen(state.pre_media_fullscreen.load(Relaxed));
     }
     let _ = layout::relayout(app);
+    sync(app);
 }
 
 pub fn is_private(app: &AppHandle, id: u32) -> bool {
@@ -242,11 +281,22 @@ pub fn ensure_view(app: &AppHandle, tab: &Tab, start: &str) -> Result<Webview, S
     let local = urls::local_html(&url).then(|| url.clone());
     let state = app.state::<AppState>();
     let builder = tauri::webview::WebviewBuilder::new(&tab.label, WebviewUrl::External(url))
-        .on_navigation(move |url| {
-            urls::can_visit(url)
-                || local
-                    .as_ref()
-                    .is_some_and(|allowed| urls::local_html(url) && allowed.path() == url.path())
+        .on_navigation({
+            let id = tab.id;
+            move |url| {
+                #[cfg(windows)]
+                if crate::windows::close_probe_allowed(id, url) {
+                    return true;
+                }
+                #[cfg(windows)]
+                if urls::external_protocol(url) {
+                    return true;
+                }
+                urls::can_visit(url)
+                    || local.as_ref().is_some_and(|allowed| {
+                        urls::local_html(url) && allowed.path() == url.path()
+                    })
+            }
         })
         .incognito(tab.private);
     #[cfg(windows)]
@@ -258,7 +308,7 @@ pub fn ensure_view(app: &AppHandle, tab: &Tab, start: &str) -> Result<Webview, S
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 set_loading(view.app_handle(), id, true);
             } else if !cfg!(windows) {
-                completed(view.app_handle(), id, payload.url(), true);
+                completed(view.app_handle(), id, payload.url(), None);
             }
         }
     });
@@ -346,6 +396,32 @@ pub fn new_tab(
     Ok(view)
 }
 
+#[cfg(windows)]
+pub fn open_page_link(
+    app: &AppHandle,
+    opener: u32,
+    address: String,
+    background: bool,
+) -> Result<(), String> {
+    let url = url::Url::parse(&address).map_err(|error| error.to_string())?;
+    if !urls::is_web(&url) {
+        return Err("Эта ссылка не поддерживается".into());
+    }
+    let private = is_private(app, opener);
+    if !background {
+        return new_tab(app, Some(address), None, private).map(|_| ());
+    }
+    let state = app.state::<AppState>();
+    let mut store = state.store_guard();
+    let mut tab = store.allocate_tab(address);
+    tab.private = private;
+    store.tabs.tabs.push(tab);
+    state.save_tabs(&store);
+    drop(store);
+    sync(app);
+    Ok(())
+}
+
 pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
     let (tab, previous) = {
@@ -362,7 +438,11 @@ pub fn activate(app: &AppHandle, id: u32, focus: bool) -> Result<(), String> {
     let view = ensure_view(app, &tab, &tab.url)?;
     if previous != id {
         #[cfg(windows)]
-        crate::site_ui::cancel_page_menu(app);
+        {
+            crate::site_ui::cancel_page_menu(app);
+            crate::site_ui::cancel_external(app, previous);
+            crate::find::stop(previous);
+        }
         media_fullscreen(app, previous, false);
     }
     {
@@ -403,34 +483,54 @@ pub fn close(app: &AppHandle, id: u32) -> Result<(), String> {
         } else {
             new_tab(app, None, None, false)?;
         }
-        media_fullscreen(app, id, false);
     }
-    if let Some(view) = app.get_webview(&tab.label) {
-        #[cfg(windows)]
-        crate::site_ui::cancel_tab(app, id);
-        view.close().map_err(|error| error.to_string())?;
-    }
-    #[cfg(windows)]
-    crate::windows::forget_popup(id);
+    detach_view(app, tab.id)?;
     {
         let mut store = state.store_guard();
         if let Some(tab) = store.remove_tab(id) {
             store.remember_closed(tab);
             state.save_tabs(&store);
+            state.save_closed_tabs(&store);
         }
     }
     let _ = layout::relayout(app);
+    if was_active {
+        if let Some(view) = active_webview(app) {
+            let _ = view.set_focus();
+        }
+    }
     sync(app);
     Ok(())
 }
 
-pub fn reopen(app: &AppHandle) -> Result<(), String> {
+pub fn detach_view(app: &AppHandle, id: u32) -> Result<(), String> {
+    media_fullscreen(app, id, false);
+    if let Some(view) = app.get_webview(&format!("tab-{id}")) {
+        #[cfg(windows)]
+        crate::site_ui::cancel_tab(app, id);
+        view.close().map_err(|error| error.to_string())?;
+    }
+    #[cfg(windows)]
+    {
+        crate::windows::cancel_tab_close(id);
+        crate::windows::forget_popup(id);
+        crate::find::detach(id);
+    }
+    Ok(())
+}
+
+pub fn reopen(app: &AppHandle, id: Option<u32>) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let restored = state
-        .store_guard()
-        .last_closed()
-        .cloned()
-        .ok_or("Нет закрытых вкладок")?;
+    let restored = {
+        let store = state.store_guard();
+        if store.active().is_some_and(|tab| tab.private) {
+            return Err("Закрытые вкладки доступны из обычной вкладки".into());
+        }
+        store
+            .closed_tab(id)
+            .cloned()
+            .ok_or("Вкладка больше недоступна")?
+    };
     let view = new_tab(app, Some(restored.url), None, false)?;
     {
         let mut store = state.store_guard();
@@ -442,8 +542,9 @@ pub fn reopen(app: &AppHandle) -> Result<(), String> {
         if restored.pinned {
             store.set_pinned(id, true)?;
         }
-        store.forget_last_closed();
+        store.forget_closed(restored.id);
         state.save_tabs(&store);
+        state.save_closed_tabs(&store);
     }
     #[cfg(windows)]
     if restored.muted {

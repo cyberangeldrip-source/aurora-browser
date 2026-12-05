@@ -1,5 +1,20 @@
 'use strict';
 
+if (document.documentElement.dataset.theme === 'system') {
+  const scheme = matchMedia('(prefers-color-scheme: light)');
+  const applySystemTheme = () => {
+    const theme = scheme.matches ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
+    for (const image of document.querySelectorAll('.site-tile img')) {
+      const source = new URL(image.src);
+      source.searchParams.set('theme', theme);
+      image.src = source.href;
+    }
+  };
+  applySystemTheme();
+  scheme.addEventListener('change', applySystemTheme);
+}
+
 const startSearch = document.getElementById('start-search');
 if (startSearch) {
   const query = document.getElementById('query');
@@ -52,6 +67,7 @@ if (historyList) {
   const message = document.getElementById('history-message');
   const clear = document.getElementById('clear-history');
   const dialog = document.getElementById('clear-dialog');
+  const period = document.getElementById('history-period');
   const token = document.body.dataset.token;
   let activeDate = '';
   let group;
@@ -88,12 +104,12 @@ if (historyList) {
     message.textContent = filter.defaultValue.trim() ? 'Ничего не найдено.' : 'Здесь появятся посещённые сайты.';
   }
 
-  async function perform(action, id) {
+  async function perform(action, fields) {
     try {
       const result = await fetch('/do', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, action, id })
+        body: JSON.stringify({ token, action, ...fields })
       });
       if (!result.ok) throw new Error();
       return true;
@@ -110,7 +126,7 @@ if (historyList) {
     const row = button.closest('article');
     const moveFocus = document.activeElement === button;
     button.disabled = true;
-    if (await perform('remove-history', button.dataset.remove)) {
+    if (await perform('remove-history', { id: button.dataset.remove })) {
       const next = row.nextElementSibling ?? row.previousElementSibling;
       row.remove();
       update();
@@ -124,19 +140,19 @@ if (historyList) {
 
   clear.addEventListener('click', () => {
     dialog.returnValue = '';
+    period.value = 'hour';
     dialog.showModal();
   });
   dialog.addEventListener('close', async () => {
     if (dialog.returnValue !== 'clear') return;
     clear.disabled = true;
-    if (!await perform('clear-history')) {
+    if (!await perform('clear-history', { period: period.value })) {
       clear.disabled = false;
       return;
     }
-    historyList.replaceChildren();
-    document.getElementById('history-pagination').replaceChildren();
-    update();
-    if (document.activeElement === document.body) filter.focus();
+    const url = new URL(location.href);
+    url.searchParams.delete('page');
+    location.replace(url.href);
   });
   update();
 }
