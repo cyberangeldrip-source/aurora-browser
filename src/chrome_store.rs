@@ -310,7 +310,9 @@ fn unpack(package: Package, destination: &Path) -> Result<tempfile::TempDir, Str
         let file = archive.by_index(index).map_err(|error| error.to_string())?;
         let path = file
             .enclosed_name()
-            .filter(|path| !file.name().contains('\\') && valid_archive_path(path))
+            .filter(|path| {
+                file.name().is_ok_and(|name| !name.contains('\\')) && valid_archive_path(path)
+            })
             .ok_or("Недопустимый путь внутри пакета")?;
         if file.is_symlink() || file.size() > remaining {
             return Err("Недопустимый файл внутри пакета расширения".into());
