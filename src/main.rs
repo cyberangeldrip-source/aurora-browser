@@ -2,6 +2,8 @@
 
 mod activation;
 mod browser;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod chrome_store;
 mod closing;
 mod commands;
 mod core;
@@ -244,6 +246,7 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
         commands::password_accounts,
         commands::fill_password,
         commands::browser_extensions,
+        windows_extensions::choose_extension_folder,
         commands::password_manage,
         os_integration::system_integration,
         os_integration::set_autostart,
@@ -263,6 +266,10 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     let update_invoke: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         update::update_check,
+        chrome_store::inspect_store_extension,
+        chrome_store::install_store_extension,
+        chrome_store::open_extension_popup,
+        chrome_store::update_store_extensions,
         update::update_install,
         update::update_last_result,
     ];
@@ -320,6 +327,8 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
             app.manage(tab_previews::TabPreviews::default());
             #[cfg(all(windows, target_arch = "x86_64"))]
             app.manage(update::Updater::default());
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            app.manage(chrome_store::ChromeStore::default());
             app.manage(activation::watch(app.handle(), &path)?);
 
             let size = window_size::WindowSize::load(app.handle(), &path);
@@ -394,6 +403,8 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
             });
 
             window.show()?;
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            chrome_store::start_updates(app.handle().clone());
             browser::defer(app.handle(), move |app| {
                 let active = app.state::<AppState>().store_guard().tabs.active_id;
                 if !app.state::<AppState>().onboarding.pending() {
@@ -423,7 +434,13 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 if matches!(
                     request.message.command(),
-                    "update_check" | "update_install" | "update_last_result"
+                    "update_check"
+                        | "update_install"
+                        | "update_last_result"
+                        | "inspect_store_extension"
+                        | "install_store_extension"
+                        | "open_extension_popup"
+                        | "update_store_extensions"
                 ) {
                     return update_invoke(request);
                 }
@@ -434,6 +451,7 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
                         | "password_accounts"
                         | "fill_password"
                         | "browser_extensions"
+                        | "choose_extension_folder"
                         | "password_manage"
                         | "system_integration"
                         | "set_autostart"

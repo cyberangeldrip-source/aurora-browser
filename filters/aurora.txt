@@ -1,0 +1,8 @@
+! Aurora compatibility rules for standalone advertising and telemetry resources.
+/ads/ads.js$script
+/banners/*advertising*banner
+||an.yandex.ru^
+||mc.yandex.ru^
+||browser.sentry-cdn.com^
+||js.sentry-cdn.com^
+||d2wy8f7a9ursnm.cloudfront.net^

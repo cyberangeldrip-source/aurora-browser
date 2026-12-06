@@ -219,12 +219,15 @@ function showPageProblem(next) {
 }
 
 function showState(next) {
+  const extensionScopeChanged = state.private !== next.private || JSON.stringify(state.settings?.pinned_extensions) !== JSON.stringify(next.settings?.pinned_extensions);
   const tabChanged = state.activeTabId !== next.activeTabId;
   const bookmarksChanged = JSON.stringify(state.bookmarks) !== JSON.stringify(next.bookmarks);
   const recentChanged = JSON.stringify(state.recentlyClosed) !== JSON.stringify(next.recentlyClosed);
   const pageChanged = tabChanged || state.currentUrl !== next.currentUrl;
   const fullscreenChanged = Boolean(state.mediaFullscreen) !== Boolean(next.mediaFullscreen);
   state = next;
+  if (tabChanged && !panel.hidden) closeLayer();
+  if (extensionScopeChanged) document.dispatchEvent(new Event('aurora-pinned-extensions'));
   updateReloadFrame(next);
   if (pageChanged || fullscreenChanged || (hoveredTab && !next.tabs.some(tab =>
     String(tab.id) === hoveredTab.dataset.id && tab.url === previewedAddress))) closeTabPreview();

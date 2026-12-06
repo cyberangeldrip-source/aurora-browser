@@ -52,6 +52,7 @@
         <button type="button" class="update-indicator" id="update-button" data-icon="update" title="Доступно обновление" aria-label="Доступно обновление" aria-expanded="false" aria-controls="update-panel" hidden><span id="update-badge-text"></span></button>
         <button type="button" class="icon-button" id="downloads-button" data-action="downloads" data-icon="download" title="Загрузки (Ctrl+J)" aria-expanded="false" aria-controls="downloads"></button>
         <button type="button" class="icon-button" id="extensions-button" data-icon="extension" title="Расширения" aria-expanded="false" aria-controls="extensions" hidden></button>
+        <div id="pinned-extensions" class="pinned-extensions" aria-label="Закреплённые расширения" hidden></div>
         <button type="button" class="icon-button" id="menu-button" data-icon="menu" title="Меню Aurora" aria-expanded="false" aria-controls="menu"></button>
       </div>
       <div id="compact-window-slot" hidden></div>
@@ -356,8 +357,15 @@
           <div class="view" id="view-plugins" hidden>
             <section class="settings-card transfer-card" id="browser-extension-card">
               <h2>Расширения браузера</h2>
+              <label class="setting-row" for="extension-auto-update"><span>Автообновление расширений из магазина</span><input type="checkbox" class="switch" id="extension-auto-update" data-setting="extension_updates"></label>
+              <button class="pill" id="extension-update" type="button" hidden>Проверить обновления</button>
+              <form class="manage-form" id="extension-store" hidden>
+                <input class="filter-input" id="extension-store-input" aria-label="Ссылка на расширение Chrome Web Store" placeholder="Ссылка из Chrome Web Store или ID" required>
+                <button class="pill" type="submit">Проверить пакет</button>
+              </form>
               <form class="manage-form" id="extension-install">
                 <input class="filter-input" id="extension-path" aria-label="Папка распакованного расширения" placeholder="Путь к папке с manifest.json" required>
+                <button class="pill" id="extension-folder" type="button">Выбрать папку…</button>
                 <button class="pill" type="submit">Добавить</button>
               </form>
               <div class="collection" id="browser-extensions"></div>

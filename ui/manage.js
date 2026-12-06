@@ -148,8 +148,26 @@ submitForm($('vault-save'), async () => {
 
 $('browser-extension-card').hidden = !isWindows;
 const extensionLoads = new WeakMap();
+let extensionRecords = [];
+function renderPinnedExtensions() {
+  const strip = $('pinned-extensions');
+  const ids = (settingsDraft ?? state.settings)?.pinned_extensions ?? [];
+  strip.replaceChildren(...ids.map(id => extensionRecords.find(record => record.id === id && record.enabled)).filter(Boolean).map(record => {
+    const node = button(record.name, '', 'icon-button', () => openExtension(record));
+    node.textContent = Array.from(record.name.trim())[0]?.toUpperCase() ?? '·';
+    return node;
+  }));
+  strip.hidden = !strip.children.length || Boolean(state.private);
+}
+function openExtension(record) {
+  if (!record.has_popup) return openPanel('plugins');
+  closeLayer();
+  return run('open_extension_popup', { id: record.id });
+}
 async function loadBrowserExtensions(list = $('browser-extensions'), quick = false) {
   if (!isWindows) return;
+  $('extension-store').hidden = !state.meta?.chromeStore;
+  $('extension-update').hidden = !state.meta?.chromeStore;
   const request = {};
   extensionLoads.set(list, request);
   const records = await run('browser_extensions', { action: 'list', value: '' });
@@ -158,7 +176,10 @@ async function loadBrowserExtensions(list = $('browser-extensions'), quick = fal
     list.replaceChildren(toText('p', 'muted', 'Расширения недоступны в текущем окружении WebView2.'));
     return;
   }
-  list.replaceChildren(...records.map(record => {
+  extensionRecords = records;
+  renderPinnedExtensions();
+  const visible = quick ? records.filter(record => record.enabled) : records;
+  list.replaceChildren(...visible.map(record => {
     const row = toText('div', 'item', '');
     const label = toText('strong', 'item-text item-title', record.name);
     const enabled = document.createElement('input');
@@ -176,8 +197,22 @@ async function loadBrowserExtensions(list = $('browser-extensions'), quick = fal
         list.querySelector('input[data-extension-id="' + CSS.escape(record.id) + '"]')?.focus();
       }
     });
-    row.append(label, enabled);
+    row.append(label);
+    if (record.enabled) {
+      if (record.has_popup) row.append(button('Открыть ' + record.name, 'external', 'icon-button extension-action', () => openExtension(record)));
+      const ids = (settingsDraft ?? state.settings)?.pinned_extensions ?? [];
+      const pinned = ids.includes(record.id);
+      const pin = button(pinned ? 'Открепить ' + record.name : 'Закрепить ' + record.name, 'pin', 'icon-button', () => {
+        const old = (settingsDraft ?? state.settings)?.pinned_extensions ?? [];
+        changeSetting('pinned_extensions', old.includes(record.id) ? old.filter(id => id !== record.id) : [...old, record.id], true);
+        renderPinnedExtensions();
+        loadBrowserExtensions(list, quick);
+      });
+      pin.setAttribute('aria-pressed', String(pinned));
+      row.append(pin);
+    }
     if (quick) return row;
+    row.append(enabled);
     const remove = button('Удалить расширение', 'close', 'icon-button', async () => {
       if (await confirmAction('Удалить расширение?', record.name, 'Удалить')) {
         await run('browser_extensions', { action: 'remove', value: record.id });
@@ -187,8 +222,34 @@ async function loadBrowserExtensions(list = $('browser-extensions'), quick = fal
     row.append(remove);
     return row;
   }));
-  if (!records.length) list.append(toText('p', 'muted', 'Установленные расширения появятся здесь.'));
+  if (!visible.length) list.append(toText('p', 'muted', quick ? 'Активных расширений пока нет.' : 'Установленные расширения появятся здесь.'));
 }
+let pinnedExtensionRetry;
+async function syncPinnedExtensions(retry = false) {
+  clearTimeout(pinnedExtensionRetry);
+  if (!isWindows || !(state.settings?.pinned_extensions?.length)) return renderPinnedExtensions();
+  try {
+    extensionRecords = await core.invoke('browser_extensions', { action: 'list', value: '' });
+  } catch {
+    if (!retry) pinnedExtensionRetry = setTimeout(() => syncPinnedExtensions(true), 700);
+  }
+  renderPinnedExtensions();
+}
+document.addEventListener('aurora-pinned-extensions', () => syncPinnedExtensions());
+event?.listen('au://extensions', () => {
+  if (!extensions.hidden) loadBrowserExtensions($('extensions-quick-list'), true);
+  else if (currentPanel === 'plugins') loadBrowserExtensions();
+  else syncPinnedExtensions();
+});
+$('extension-update').addEventListener('click', async () => {
+  const control = $('extension-update');
+  control.disabled = true;
+  try {
+    const count = await run('update_store_extensions');
+    if (typeof count === 'number') toast(count ? 'Обновлено расширений: ' + count : 'Подходящих обновлений нет');
+    await loadBrowserExtensions();
+  } finally { control.disabled = false; }
+});
 submitForm($('extension-install'), async () => {
   const value = $('extension-path').value.trim();
   if (!value) return;
@@ -196,6 +257,21 @@ submitForm($('extension-install'), async () => {
   if (!accepted) return;
   if (await run('browser_extensions', { action: 'install', value })) {
     $('extension-install').reset();
+    await loadBrowserExtensions();
+  }
+});
+$('extension-folder').addEventListener('click', async () => {
+  const folder = await run('choose_extension_folder');
+  if (typeof folder === 'string') $('extension-path').value = folder;
+});
+submitForm($('extension-store'), async () => {
+  const record = await run('inspect_store_extension', { input: $('extension-store-input').value });
+  if (!record?.id) return;
+  const permissions = record.permissions.length ? record.permissions.join('\n') : 'В манифесте не указаны дополнительные разрешения.';
+  const accepted = await confirmAction('Добавить расширение?', record.name + ' · ' + record.version + '\n\n' + permissions, 'Добавить');
+  const result = await run('install_store_extension', { id: record.id, accepted });
+  if (result && accepted) {
+    $('extension-store').reset();
     await loadBrowserExtensions();
   }
 });

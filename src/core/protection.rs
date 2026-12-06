@@ -31,6 +31,21 @@ static STANDARD: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| parse_list(include_str!("../../filters/standard.hosts"), true));
 static STRICT: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| parse_list(include_str!("../../filters/strict.hosts"), false));
+static TELEMETRY: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| parse_list(include_str!("../../filters/telemetry.domains"), false));
+static STRICT_EXTRA: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| parse_list(include_str!("../../filters/strict-extra.domains"), false));
+static ENGINE: LazyLock<adblock::Engine> = LazyLock::new(|| {
+    let mut rules = adblock::lists::FilterSet::new(false);
+    for list in [
+        include_str!("../../filters/easylist.txt"),
+        include_str!("../../filters/easyprivacy.txt"),
+        include_str!("../../filters/aurora.txt"),
+    ] {
+        rules.add_filter_list(list.to_owned(), Default::default());
+    }
+    adblock::Engine::new_with_filter_set(rules)
+});
 
 fn parse_list(text: &'static str, hosts: bool) -> HashSet<&'static str> {
     text.lines()
@@ -55,6 +70,9 @@ fn parse_list(text: &'static str, hosts: bool) -> HashSet<&'static str> {
 pub fn warm_lists() {
     LazyLock::force(&STANDARD);
     LazyLock::force(&STRICT);
+    LazyLock::force(&TELEMETRY);
+    LazyLock::force(&STRICT_EXTRA);
+    LazyLock::force(&ENGINE);
 }
 
 pub fn site_key(url: &Url) -> Option<&str> {
@@ -73,7 +91,7 @@ pub fn site_key(url: &Url) -> Option<&str> {
     Some(psl::domain_str(host).unwrap_or(host))
 }
 
-pub fn blocks(mode: Mode, page: &str, request: &Url) -> bool {
+fn hosts_block(mode: Mode, page: &str, request: &Url) -> bool {
     if mode == Mode::Off {
         return false;
     }
@@ -88,7 +106,11 @@ pub fn blocks(mode: Mode, page: &str, request: &Url) -> bool {
     };
     host = host.trim_end_matches('.');
     while host.len() >= domain.len() {
-        if STANDARD.contains(host) || (mode == Mode::Strict && STRICT.contains(host)) {
+        if STANDARD.contains(host)
+            || TELEMETRY.contains(host)
+            || STRICT.contains(host)
+            || (mode == Mode::Strict && STRICT_EXTRA.contains(host))
+        {
             return true;
         }
         let Some((_, parent)) = host.split_once('.') else {
@@ -99,6 +121,37 @@ pub fn blocks(mode: Mode, page: &str, request: &Url) -> bool {
     false
 }
 
+pub fn blocks(mode: Mode, page: &Url, resource: &Url, kind: &str, method: &str) -> bool {
+    let Some(site) = site_key(page) else {
+        return false;
+    };
+    if mode == Mode::Off || site_key(resource).is_none() {
+        return false;
+    }
+    let host_match = hosts_block(mode, site, resource);
+    adblock::request::Request::new(resource.as_str(), page.as_str(), kind, method).map_or(
+        host_match,
+        |request| {
+            let result = ENGINE.check_network_request_subset(&request, false, host_match);
+            result.should_block() || (host_match && result.exception.is_none())
+        },
+    )
+}
+
+pub fn cosmetic_selectors(address: &str, classes: &[String], ids: &[String]) -> Vec<String> {
+    let rules = ENGINE.url_cosmetic_resources(address);
+    let mut selectors: Vec<_> = rules.hide_selectors.into_iter().collect();
+    if !rules.generichide {
+        selectors.extend(ENGINE.hidden_class_id_selectors(classes, ids, &rules.exceptions));
+        selectors.extend([
+            r#"img[src*="/banners/"][src*="advertising"]"#.to_owned(),
+            r#"object[data*="/banners/"][data*="advertising"]"#.to_owned(),
+            r#"embed[src*="/banners/"][src*="advertising"]"#.to_owned(),
+        ]);
+    }
+    selectors
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,17 +159,29 @@ mod tests {
     #[test]
     fn modes_respect_party_boundaries_and_block_only_matching_domains() {
         let ad = Url::parse("https://ads.doubleclick.net/banner.js").unwrap();
-        assert!(blocks(Mode::Standard, "example.com", &ad));
-        assert!(!blocks(Mode::Standard, "doubleclick.net", &ad));
-        assert!(blocks(Mode::Strict, "doubleclick.net", &ad));
-        assert!(!blocks(Mode::Off, "example.com", &ad));
+        assert!(hosts_block(Mode::Standard, "example.com", &ad));
+        assert!(!hosts_block(Mode::Standard, "doubleclick.net", &ad));
+        assert!(hosts_block(Mode::Strict, "doubleclick.net", &ad));
+        assert!(!hosts_block(Mode::Off, "example.com", &ad));
         let lookalike = Url::parse("https://doubleclick.net.example.com/banner.js").unwrap();
-        assert!(!blocks(Mode::Strict, "example.com", &lookalike));
+        assert!(!hosts_block(Mode::Strict, "example.com", &lookalike));
         let uk = Url::parse("https://login.example.co.uk").unwrap();
         assert_eq!(site_key(&uk), Some("example.co.uk"));
         let home = Url::parse(&super::super::urls::page("home")).unwrap();
         assert_eq!(site_key(&home), None);
         assert!(STANDARD.len() > 30_000);
         assert!(STRICT.len() > 80_000);
+    }
+
+    #[test]
+    fn both_modes_block_first_party_ad_assets_without_blocking_ordinary_scripts() {
+        let website = Url::parse("https://example.com/").unwrap();
+        let script = website.join("ads/ads.js").unwrap();
+        let ordinary = website.join("scripts/checkout.js").unwrap();
+        for mode in [Mode::Standard, Mode::Strict] {
+            assert!(blocks(mode, &website, &script, "script", "GET"));
+            assert!(!blocks(mode, &website, &ordinary, "script", "GET"));
+        }
+        assert!(!blocks(Mode::Off, &website, &script, "script", "GET"));
     }
 }

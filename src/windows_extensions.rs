@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tauri::Webview;
+use tauri::{AppHandle, Manager, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     take_pwstr, BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
@@ -9,9 +9,10 @@ use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 
 #[derive(Serialize)]
 pub struct Extension {
-    id: String,
+    pub id: String,
     name: String,
-    enabled: bool,
+    pub enabled: bool,
+    pub has_popup: bool,
 }
 
 fn is_runtime_extension(id: &str) -> bool {
@@ -34,6 +35,7 @@ unsafe fn describe(item: &ICoreWebView2BrowserExtension) -> windows::core::Resul
         id,
         name,
         enabled: enabled.as_bool(),
+        has_popup: false,
     })
 }
 
@@ -51,6 +53,33 @@ pub fn folder(raw: &str) -> Result<std::path::PathBuf, String> {
         return Err("Недопустимый manifest.json".into());
     }
     Ok(path)
+}
+
+pub fn normal_view(app: &AppHandle) -> Result<Webview, String> {
+    let state = app.state::<crate::core::store::AppState>();
+    let view = state
+        .store_guard()
+        .tabs
+        .tabs
+        .iter()
+        .filter(|tab| !tab.private)
+        .find_map(|tab| app.get_webview(&tab.label));
+    view.ok_or_else(|| "Откройте обычную вкладку для управления расширениями".into())
+}
+
+#[tauri::command]
+pub async fn choose_extension_folder(app: AppHandle) -> Result<Option<std::path::PathBuf>, String> {
+    crate::browser::on_main(app, |app| {
+        let chrome = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .map(|path| path.join("Google/Chrome/User Data/Default/Extensions"));
+        crate::windows_dialog::choose_directory(
+            app,
+            windows::core::w!("Выберите папку расширения с manifest.json"),
+            chrome.as_deref(),
+        )
+    })
+    .await
 }
 
 pub enum Request {

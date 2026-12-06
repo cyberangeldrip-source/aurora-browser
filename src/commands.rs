@@ -331,6 +331,7 @@ pub fn ui_state(app: AppHandle) -> Value {
             "version": APP_VERSION,
             "dataDir": state.data_dir.display().to_string(),
             "updates": cfg!(all(windows, target_arch = "x86_64")),
+            "chromeStore": cfg!(all(windows, target_arch = "x86_64")),
             "welcome": state.onboarding.pending(),
             "recoveryNotices": state.recovery_notices,
         },
@@ -1082,16 +1083,13 @@ pub async fn browser_extensions(
         "remove" => Request::Remove(value),
         _ => return Err("Неизвестное действие с расширением".into()),
     };
-    let state = app.state::<AppState>();
-    let view = state
-        .store_guard()
-        .tabs
-        .tabs
-        .iter()
-        .filter(|tab| !tab.private)
-        .find_map(|tab| app.get_webview(&tab.label))
-        .ok_or("Откройте обычную вкладку для управления расширениями")?;
-    windows_extensions::request(view, request).await
+    let view = windows_extensions::normal_view(&app)?;
+    let mut records = windows_extensions::request(view, request).await?;
+    #[cfg(target_arch = "x86_64")]
+    for extension in &mut records {
+        extension.has_popup = crate::chrome_store::has_popup(&app, &extension.id);
+    }
+    Ok(records)
 }
 
 #[cfg(windows)]

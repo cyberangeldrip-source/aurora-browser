@@ -1,0 +1,10 @@
+# Optional tracking-related dependencies that can also provide site functionality.
+connect.facebook.net
+cdn.cookielaw.org
+geolocation.onetrust.com
+consent.trustarc.com
+cdn.privacy-mgmt.com
+app.usercentrics.eu
+cdn.optimizely.com
+widget.intercom.io
+js.driftt.com

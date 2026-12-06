@@ -11,6 +11,8 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub pinned_extensions: Vec<String>,
+    pub extension_updates: bool,
     pub protection_mode: super::protection::Mode,
     pub protection_sites: std::collections::BTreeMap<String, super::protection::Mode>,
     pub show_protection_stats: bool,
@@ -48,6 +50,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            pinned_extensions: Vec::new(),
+            extension_updates: true,
             protection_mode: super::protection::Mode::Standard,
             protection_sites: Default::default(),
             show_protection_stats: true,

@@ -183,6 +183,9 @@ body.tab-dragging, body.tab-dragging #chrome * { cursor: grabbing !important; }
   box-shadow: 0 5px 13px rgb(5 9 24 / .38);
 }
 .tool-group, .window-controls { display: flex; align-items: center; gap: 2px; flex: none; }
+.pinned-extensions { display: flex; align-items: center; gap: 3px; max-width: min(154px, 17vw); overflow-x: auto; scrollbar-width: none; }
+.pinned-extensions > button { width: 30px; height: 30px; font-size: .82em; font-weight: 650; color: var(--ink); background: var(--fill); }
+.extension-action { margin-inline-start: auto; }
 .window-controls { margin-left: auto; }
 #compact-window-slot { flex: none; }
 .window-button { display: grid; place-items: center; width: 33px; height: 29px; color: var(--muted); border-radius: 8px; }
@@ -653,6 +656,7 @@ dialog .button-row { justify-content: end; }
 .manage-form { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .manage-form input { flex: 1; min-width: min(160px, 100%); }
 .manage-form .pill { flex: none; }
+#confirm-text { white-space: pre-line; max-height: min(45vh, 360px); overflow: auto; overflow-wrap: anywhere; }
 .settings-card {
   background: linear-gradient(154deg, var(--fill), transparent 48%, rgb(153 117 233 / .065));
   box-shadow: inset 0 1px rgb(224 245 255 / .09), 0 5px 14px rgb(9 13 34 / .11);
