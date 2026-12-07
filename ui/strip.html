@@ -241,6 +241,7 @@
                 <div class="settings-group">
                   <h3>Тема и стекло</h3>
                   <div class="settings-card">
+                    <label class="setting-row" for="optical-glass"><span class="setting-copy"><strong>Оптическое стекло</strong><small>Преломление по контуру и отражения. Выключите для классического оформления.</small></span><input type="checkbox" class="switch" id="optical-glass" data-setting="optical_glass"></label>
                     <label class="setting-row" for="theme"><span class="setting-copy"><strong>Цветовая тема</strong><small>Светлая, тёмная или как в Windows</small></span><select id="theme" data-setting="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option><option value="system">Как в системе</option></select></label>
                     <div class="setting-row"><label class="setting-copy" for="accent"><strong>Цвет акцента</strong><small>Подсветка кнопок и активных элементов</small></label><div id="swatches"><input type="color" id="accent" data-setting="accent" aria-label="Свой цвет" title="Свой цвет"></div></div>
                     <label class="setting-row" for="glass-opacity"><span class="setting-copy"><strong>Плотность стекла</strong><small>Насколько стеклянные панели скрывают фон</small></span><span class="setting-slider"><input type="range" id="glass-opacity" data-setting="glass_opacity" min=".05" max=".45" step=".01"><span class="slider-value" data-range-for="glass-opacity" aria-hidden="true"></span></span></label>
@@ -273,7 +274,7 @@
                 <div class="settings-card">
                   <div class="setting-row">
                     <div class="system-setting-label">
-                      <span class="system-setting-icon" data-icon="external-link" aria-hidden="true"></span>
+                      <span class="system-setting-icon" data-icon="external" aria-hidden="true"></span>
                       <div><strong>Браузер по умолчанию</strong><p class="muted" id="default-browser-status" role="status">Проверяем настройки Windows…</p></div>
                     </div>
                     <button type="button" class="pill" id="default-browser-choose">Назначить</button>

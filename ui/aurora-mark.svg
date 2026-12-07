@@ -24,8 +24,8 @@
         fill="url(#glass)" stroke="url(#rim)" stroke-width="2.5"/>
   <path d="M14 62c8 16 29 25 47 19 7-2 13-6 19-13" fill="none" stroke="#9dd7ff"
         stroke-opacity=".62" stroke-linecap="round" stroke-width="1.6"/>
-  <path d="M28 66 49 25 69 66M36 53h24" fill="none" stroke="url(#letter)" stroke-width="6.7"
+  <path d="M28 66 48 25 68 66M34.35 53h27.3" fill="none" stroke="url(#letter)" stroke-width="6.7"
         stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M45.2 35.6 49 28l11 22" fill="none" stroke="#fff" stroke-opacity=".89"
+  <path d="m44.3 34.8 3.7-7.6 8.5 17.4" fill="none" stroke="#fff" stroke-opacity=".76"
         stroke-width="1.2" stroke-linecap="round"/>
 </svg>

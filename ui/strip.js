@@ -27,70 +27,19 @@ const confirmDialog = $('confirm');
 const bookmarkEditor = $('bookmark-editor');
 const groupEditor = $('tab-group-editor');
 
-const icons = {
-  back: '<path d="M19 12H5.5m0 0 5.4-5.4M5.5 12l5.4 5.4"/>',
-  forward: '<path d="M5 12h13.5m0 0-5.4-5.4m5.4 5.4-5.4 5.4"/>',
-  reload: '<path d="M19 11a7 7 0 1 0-2.1 5.8M19 5v6h-6"/>',
-  home: '<path d="m4 11 8-7 8 7v8a1 1 0 0 1-1 1h-5v-5h-4v5H5a1 1 0 0 1-1-1z"/>',
-  close: '<path d="m6 6 12 12M18 6 6 18"/>',
-  trash: '<path d="M5 7h14m-9-3h4m-7 3 .7 11.4a1.7 1.7 0 0 0 1.7 1.6h5.2a1.7 1.7 0 0 0 1.7-1.6L17 7m-6 3.5v5.5m2-5.5v5.5"/>',
-  copy: '<rect x="8" y="8" width="11" height="12" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10"/>',
-  cut: '<circle cx="6.4" cy="7" r="2.4"/><circle cx="6.4" cy="17" r="2.4"/><path d="M8.5 8.3 20 17M8.5 15.7 20 7"/>',
-  minus: '<path d="M5 12h14"/>',
-  plus: '<path d="M12 5v14M5 12h14"/>',
-  print: '<path d="M7 8V3h10v5M7 16H4V9h16v7h-3M7 13h10v8H7zM17 11h.01"/>',
-  square: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
-  restore: '<rect x="4" y="8" width="12" height="12" rx="2"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/>',
-  arrow: '<path d="M5 12h13m-5-5 5 5-5 5"/>',
-  link: '<path d="m10 14 4-4m-6 6-1 1a3.5 3.5 0 0 1-5-5l3.5-3.5a3.5 3.5 0 0 1 5 0m3 0 1-1a3.5 3.5 0 0 1 5 5L16 16a3.5 3.5 0 0 1-5 0" transform="translate(1 -1)"/>',
-  tabs: '<rect x="4" y="7" width="13" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-2"/>',
-  star: '<path d="m12 3 2.8 5.6 6.2.9-4.5 4.4 1 6.1-5.5-2.9-5.5 2.9 1-6.1L3 9.5l6.2-.9z"/>',
-  download: '<path d="M12 4v10m-3.8-3.8L12 14l3.8-3.8M4.5 15.5V18A2.5 2.5 0 0 0 7 20.5h10a2.5 2.5 0 0 0 2.5-2.5v-2.5"/>',
-  import: '<path d="M6 6h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3m2-4h8m-3-3 3 3-3 3"/>',
-  account: '<circle cx="12" cy="8" r="3.3"/><path d="M5 20v-1.2a7 7 0 0 1 14 0V20"/>',
-  folder: '<path d="M3.5 7.5A2 2 0 0 1 5.5 5.5H9l2 2h7.5a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
-  group: '<rect x="4" y="6" width="16" height="12" rx="3"/><path d="M9 10v4m6-4v4"/>',
-  down: '<path d="m6 9 6 6 6-6"/>',
-  up: '<path d="m6 15 6-6 6 6"/>',
-  external: '<path d="M13 5h6v6m0-6-8 8m6 0v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h5"/>',
-  shield: '<path d="M12 3 5 6v5c0 4 2.8 7.3 7 10 4.2-2.7 7-6 7-10V6l-7-3Z"/>',
-  grip: '<path d="M9 5h.01M15 5h.01M9 12h.01m6 0h.01M9 19h.01m6 0h.01" stroke-width="3"/>',
-  edit: '<path d="m14 6 4 4M5 19l.8-4.8L15 5a2.8 2.8 0 0 1 4 4l-9.2 9.2z"/>',
-  pause: '<path d="M9 5v14M15 5v14"/>',
-  play: '<path d="m8 5 12 7-12 7z"/>',
-  history: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
-  menu: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
-  fullscreen: '<path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/>',
-  search: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',
-  'zoom-in': '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5M8 10.5h5m-2.5-2.5v5"/>',
-  lock: '<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V8a4 4 0 0 1 8 0v2"/>',
-  globe: '<circle cx="12" cy="12" r="8"/><ellipse cx="12" cy="12" rx="3.5" ry="8"/><path d="M4 12h16"/>',
-  private: '<circle cx="7" cy="15" r="3.5"/><circle cx="17" cy="15" r="3.5"/><path d="M10.5 15h3M4 9h16M7 9l1.5-4h7L17 9"/>',
-  alert: '<path d="m10.5 4-8 14a1.5 1.5 0 0 0 1.3 2h16.4a1.5 1.5 0 0 0 1.3-2l-8-14a1.7 1.7 0 0 0-3 0ZM12 9v4m0 3h.01"/>',
-  settings: '<path d="M4 6h6m4 0h6M4 12h10m4 0h2M4 18h3m4 0h9"/><circle cx="12" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>',
-  palette: '<path d="M12 3.5a8.5 8.5 0 1 0 0 17h1.1a2.1 2.1 0 0 0 1.6-3.5 1.2 1.2 0 0 1 1-2h1.6a3.2 3.2 0 0 0 3.2-3.2A8.5 8.5 0 0 0 12 3.5Z"/><path d="M7.5 11h.01m3.3-3.6h.01m4.7.7h.01" stroke-width="2.6"/>',
-  plugin: '<rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="m9 10-2 2 2 2m6-4 2 2-2 2m-2.7-3.5-.6 3"/>',
-  extension: '<path d="M10 5.5V5a2 2 0 0 1 4 0v.5h3.2a1.8 1.8 0 0 1 1.8 1.8V10h.6a2 2 0 0 1 0 4H19v3.2a1.8 1.8 0 0 1-1.8 1.8H7.3a1.8 1.8 0 0 1-1.8-1.8V14H5a2 2 0 0 1 0-4h.5V7.3a1.8 1.8 0 0 1 1.8-1.8z"/><path d="M10 15.8h4" opacity=".55"/>',
-  'external-link': '<path d="M13 5h6v6m0-6-9 9m7-.5V17a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3"/>',
-  pin: '<path d="m13 4 7 7-5 1-3 5-5-5 5-3 1-5ZM6 18l3-3"/>',
-  speaker: '<path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3zM15 9a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"/>',
-  muted: '<path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3zM16 10l4 4m0-4-4 4"/>',
-  clipboard: '<rect x="6" y="6" width="12" height="14" rx="2"/><rect x="9" y="4" width="6" height="4" rx="1"/><path d="M9 12h6m-6 4h4"/>',
-  startup: '<path d="M12 3.5v7m-4.6-5a7.7 7.7 0 1 0 9.2 0"/>',
-  update: '<path d="M19 10a7.2 7.2 0 1 0-.8 7.6M19 4.5V10h-5.5"/><path d="M12 15v-5m-2 2 2-2 2 2"/>',
-  check: '<path d="m5.5 12.5 4 4 9-9"/>',
-  info: '<circle cx="12" cy="12" r="8"/><path d="M12 11v5m0-8h.01"/>',
-};
+const svgNamespace = 'http://www.w3.org/2000/svg';
 function icon(name) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const svg = document.createElementNS(svgNamespace, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('stroke-width', '1.75');
+  svg.setAttribute('stroke-width', '2');
   svg.setAttribute('aria-hidden', 'true');
-  svg.innerHTML = icons[name];
+  const glyph = document.createElementNS(svgNamespace, 'use');
+  glyph.setAttribute('href', 'glyphs.svg#' + name);
+  svg.append(glyph);
   return svg;
 }
 for (const node of document.querySelectorAll('[data-icon]')) node.prepend(icon(node.dataset.icon));
@@ -470,14 +419,11 @@ tabList.addEventListener('pointerover', e => {
     const capture = isWindows && !tab.private && !previewCapture;
     placeholder.textContent = tab.private ? 'Приватный просмотр'
       : capture ? 'Загрузка предпросмотра…' : 'Предпросмотр недоступен';
+    tabPreview.toggleAttribute('data-private', Boolean(tab.private));
     tabPreview.hidden = false;
     const anchor = row.getBoundingClientRect();
     alignPopup(tabPreview, anchor.left + (anchor.width - tabPreview.offsetWidth) / 2);
     setLayer();
-    if (liquidGlass.animated()) {
-      tabPreview.animate([{ opacity: 0, transform: 'translateY(-5px) scale(.972)' },
-        { opacity: 1, transform: 'none' }], { duration: 185, easing: 'cubic-bezier(.18,.82,.24,1)' });
-    }
     if (!capture) return;
     previewCapture = true;
     try {
@@ -1007,12 +953,14 @@ function setLayer() {
       layerTimer = setTimeout(() => {
         currentOverlay = 0;
         syncOverlay();
-      }, !passiveOverlay && liquidGlass.animated() ? 155 : 0);
+      }, liquidGlass.animated() && (liquidGlass.active() || !passiveOverlay) ? 155 : 0);
     }
     passiveOverlay = !surface && (!tabPreview.hidden || !reloadFrame.hidden);
     syncOverlay();
     const { key, read } = glassPage();
-    liquidGlass.show(surface ?? null, key, dialog || surface?.id === 'page-problem-card' ? null : read);
+    const glassSurface = surface ?? (tabPreview.hidden ? null : tabPreview);
+    const useSnapshot = !dialog && glassSurface?.id !== 'page-problem-card' && !glassSurface?.hasAttribute('data-private');
+    liquidGlass.show(glassSurface, key, useSnapshot ? read : null);
   });
 }
 function hideSuggestions() {
@@ -1469,6 +1417,7 @@ function applySettings(settings) {
   root.classList.toggle('no-bookmark-bar', !settings.show_bookmark_bar);
   $('bookmark-bar').hidden = !settings.show_bookmark_bar;
   root.classList.toggle('no-motion', !settings.animations);
+  root.classList.toggle('classic-glass', settings.optical_glass === false);
   root.classList.toggle('tab-previews', settings.tab_previews !== false);
   if (settings.tab_previews === false) closeTabPreview();
   root.style.setProperty('--accent', settings.accent);
@@ -1483,7 +1432,7 @@ function applySettings(settings) {
   if ($('window-controls').parentElement !== slot) slot.append($('window-controls'));
   for (const field of settingsControls) {
     const value = settings[field.dataset.setting];
-    if (field.type === 'checkbox') field.checked = value;
+    if (field.type === 'checkbox') field.checked = field.id === 'optical-glass' ? value !== false : value;
     else if (document.activeElement !== field || field.type !== 'text') {
       if (field.id === 'retention' && !Array.from(field.options).some((option) => Number(option.value) === value)) {
         field.add(new Option(value + ' дн.', value));

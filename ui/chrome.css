@@ -943,3 +943,40 @@ body:has(#panel-overlay:not([hidden])) #toast { top: auto; bottom: 12px; }
   .panel-body { padding-block-start: 12px; }
   .settings-section-head { margin-bottom: 0; }
 }
+
+:root:not(.classic-glass) {
+  --glass-reflection: rgb(211 237 255 / .19);
+  --glass-return: rgb(169 185 255 / .13);
+  --glass-shadow: rgb(2 8 26 / .42);
+}
+:root[data-theme="light"]:not(.classic-glass) {
+  --glass-reflection: rgb(255 255 255 / .63);
+  --glass-return: rgb(156 170 228 / .20);
+  --glass-shadow: rgb(47 50 91 / .25);
+}
+:root:not(.classic-glass) .glass::before { z-index: -2; }
+:root:not(.classic-glass) .glass-optics { z-index: -1; }
+:root:not(.classic-glass) .glass::after {
+  background:
+    radial-gradient(ellipse at 9% -14%, var(--light-rim), transparent 67%),
+    radial-gradient(ellipse at 94% 114%, var(--glass-return), transparent 65%),
+    linear-gradient(152deg, var(--edge), transparent 46%, var(--edge) 88%);
+  transition: opacity 125ms var(--glass-ease);
+}
+:root:not(.classic-glass) :is(.menu, .quick-dialog, .panel, #find-panel, #suggest, #tab-preview) {
+  box-shadow: 0 16px 42px -10px var(--glass-shadow), 0 3px 10px -3px var(--glass-shadow);
+}
+:root:not(.classic-glass) :is(.menu, .quick-dialog, .panel, #find-panel, #suggest, #tab-preview).glass-ready {
+  backdrop-filter: none;
+}
+:root:not(.classic-glass) .panel.glass::before { transition: opacity 125ms var(--glass-ease); }
+:root:not(.classic-glass) .panel.glass-ready::before { opacity: .13; }
+:root:not(.classic-glass) .glass-ready::after { opacity: .45; }
+:root:not(.classic-glass) .glass-ready > .glass-optics,
+:root:not(.classic-glass) #panel-overlay.glass-scene-ready > .glass-optics { opacity: 1; }
+:root:not(.classic-glass) :is(#omnibox, .tab.active, .settings-card, .pill.action-primary) {
+  box-shadow: inset 0 1px var(--glass-reflection), inset 0 -1px var(--glass-return), 0 4px 11px -6px var(--glass-shadow);
+}
+:root:not(.classic-glass) :is(.pill.action-primary, .tab.active, .panel-sidebar button[aria-current="true"]):hover {
+  box-shadow: inset 0 1px var(--light-rim), inset 0 -1px var(--glass-return), 0 4px 12px -5px var(--glass-shadow);
+}

@@ -181,6 +181,7 @@ pub fn handle(app: &AppHandle, webview: &str, request: Request<Vec<u8>>) -> Resp
             "text/css; charset=utf-8",
             include_bytes!("../../ui/tooltip.css"),
         ),
+        "res/glyphs.svg" => asset("image/svg+xml", include_bytes!("../../ui/glyphs.svg")),
         "res/aurora-glass.jpg" => asset("image/jpeg", include_bytes!("../../ui/aurora-glass.jpg")),
         "search" => {
             let query = request.uri().query().unwrap_or_default();

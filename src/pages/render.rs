@@ -23,9 +23,12 @@ pub struct HistoryPage {
     pub has_history: bool,
 }
 
-const SEARCH_ICON: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>"#;
-const ARROW_ICON: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13m-5-5 5 5-5 5"/></svg>"#;
-const CLOSE_ICON: &str = r#"<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>"#;
+fn glyph(name: &str) -> String {
+    format!(
+        r#"<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="{}/res/glyphs.svg#{name}"/></svg>"#,
+        urls::url_base()
+    )
+}
 
 fn esc(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -38,7 +41,7 @@ fn esc(text: &str) -> String {
 fn shell(title: &str, body: &str, data: &PageData<'_>, page: &str) -> String {
     format!(
         r#"<!doctype html>
-<html lang="ru" data-theme="{theme}" class="{animations}" style="--accent:{accent}">
+<html lang="ru" data-theme="{theme}" class="{animations}{glass}" style="--accent:{accent}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -66,6 +69,11 @@ html[data-theme="light"]{{background:#edf0ff;color-scheme:light}}
             ""
         } else {
             "no-motion"
+        },
+        glass = if data.settings.optical_glass {
+            ""
+        } else {
+            " classic-glass"
         },
         accent = esc(&data.settings.accent),
         wallpaper_preload = if page == "home-page" {
@@ -127,13 +135,13 @@ fn home(data: &PageData<'_>) -> String {
     {search}
   </div>
   <section class="favorites" aria-label="Избранное">
-    <div class="section-head"><h2>Избранное</h2><a href="{base}/history">История {ARROW_ICON}</a></div>
+    <div class="section-head"><h2>Избранное</h2><a href="{base}/history">История {arrow}</a></div>
     <div class="shortcuts">{cards}{empty}</div>
     <p id="favorite-order-error" class="muted" role="status" hidden>Не удалось сохранить порядок избранного.</p>
   </section>
   <section class="protection-stats" aria-labelledby="protection-title" {stats_hidden}>
     <header>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 4.5 6v5c0 4.4 3.1 8 7.5 10 4.4-2 7.5-5.6 7.5-10V6L12 3Z"/><path d="m8.6 12 2.2 2.2 4.6-4.8"/></svg>
+      {shield}
       <h2 id="protection-title">Защита Aurora</h2>
     </header>
     <dl>
@@ -145,6 +153,8 @@ fn home(data: &PageData<'_>) -> String {
   </section>
 </main>"#,
         base = urls::url_base(),
+        arrow = glyph("forward"),
+        shield = glyph("shield-check"),
         wallpaper = format_args!(
             r#"<canvas id="live-wallpaper" aria-hidden="true" data-enabled="{}" hidden></canvas><script defer src="{}/res/wallpaper.js"></script>"#,
             data.settings.animated_wallpaper && data.settings.animations,
@@ -176,12 +186,14 @@ fn search_form(data: &PageData<'_>) -> String {
     };
     format!(
         r#"<form id="start-search" class="search-form" action="{base}/search" method="get" role="search">
-      {SEARCH_ICON}
+      {search}
       <input type="text" id="query" name="q" aria-label="Поиск или адрес сайта" placeholder="Поиск в {engine} или адрес" autocomplete="off" spellcheck="false" required>
-      <button type="submit" aria-label="Перейти">{ARROW_ICON}</button>
+      <button type="submit" aria-label="Перейти">{arrow}</button>
     </form>
     <p id="search-error" class="search-error" role="status" hidden></p>"#,
         base = urls::url_base(),
+        search = glyph("search"),
+        arrow = glyph("forward"),
     )
 }
 
@@ -205,12 +217,13 @@ fn private_home(data: &PageData<'_>) -> String {
 }
 
 fn history(data: &PageData<'_>) -> String {
+    let close = glyph("close");
     let rows: String = data.history.iter().map(|entry| format!(
         r#"<article class="history-row" data-time="{time}">
            <span class="site-tile"><img src="{base}/res/history-icon/{id}" alt="" width="21" height="21" loading="lazy" decoding="async"></span>
            <a href="{url}" class="row-link"><strong>{title}</strong><small>{url}</small></a>
            <time></time>
-           <button type="button" data-remove="{id}" class="delete-button" aria-label="Удалить из истории" title="Удалить из истории">{CLOSE_ICON}</button>
+           <button type="button" data-remove="{id}" class="delete-button" aria-label="Удалить из истории" title="Удалить из истории">{close}</button>
          </article>"#,
         url = esc(&entry.url),
         title = esc(&entry.title),
@@ -243,12 +256,12 @@ fn history(data: &PageData<'_>) -> String {
     };
     format!(
         r#"<main class="library">
-  <a class="back-link" href="{base}/home">{ARROW_ICON} Новая вкладка</a>
+  <a class="back-link" href="{base}/home">{back} Новая вкладка</a>
   <div class="history-head">
     <h1>История</h1>
     <button type="button" class="secondary" id="clear-history" {disabled}>Очистить историю</button>
   </div>
-  <form class="history-filter" action="{base}/history" method="get">{SEARCH_ICON}<input type="search" name="q" maxlength="200" id="history-query" placeholder="Поиск по истории" aria-label="Поиск по истории" value="{query}">
+  <form class="history-filter" action="{base}/history" method="get">{search}<input type="search" name="q" maxlength="200" id="history-query" placeholder="Поиск по истории" aria-label="Поиск по истории" value="{query}">
     <button class="secondary" type="submit">Найти</button>
   </form>
   <p id="history-message" role="status" class="muted" {hide_message}>Здесь появятся посещённые сайты.</p>
@@ -270,6 +283,8 @@ fn history(data: &PageData<'_>) -> String {
   </dialog>
 </main>"#,
         base = urls::url_base(),
+        back = glyph("forward"),
+        search = glyph("search"),
         disabled = if page.has_history { "" } else { "disabled" },
         hide_message = if has_entries { "hidden" } else { "" },
         query = esc(&page.query),

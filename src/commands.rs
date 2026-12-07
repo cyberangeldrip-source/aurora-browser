@@ -369,6 +369,7 @@ pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
         let update_wallpaper =
             animations_changed || settings.animated_wallpaper != store.settings.animated_wallpaper;
         let update_page = new_theme
+            || settings.optical_glass != store.settings.optical_glass
             || settings.show_protection_stats != store.settings.show_protection_stats
             || settings.accent != store.settings.accent
             || animations_changed
@@ -500,10 +501,12 @@ pub async fn glass_frame(app: AppHandle, id: u32) -> Option<Value> {
                 return;
             }
             let Ok((width, height, top, _)) = layout::metrics(&handle) else { return };
+            let Some(window) = handle.get_window("main") else { return };
+            let Ok(chrome_top) = layout::chrome_top(&window, top) else { return };
             let Some(view) = browser::active_webview(&handle) else { return };
-            if top > 0.0 && width > 0.0 && height > top {
+            if width > 0.0 && height > top {
                 crate::windows::capture_page_frame(&view, 88, move |image| {
-                    let _ = send.try_send(json!({ "image": image, "width": width, "height": height - top, "top": top }));
+                    let _ = send.try_send(json!({ "image": image, "width": width, "height": height - top, "top": top - chrome_top }));
                 });
             }
         }).ok()?;

@@ -22,6 +22,7 @@ pub struct Settings {
     pub accent: String,
     /// Непрозрачность стеклянных панелей: 0.05 .. 0.45
     pub glass_opacity: f64,
+    pub optical_glass: bool,
     /// Сила blur в px: 4 .. 64
     pub blur_strength: f64,
     /// Плавные анимации
@@ -71,6 +72,7 @@ impl Default for Settings {
             theme: "dark".into(),
             accent: "#7C5CFF".into(),
             glass_opacity: 0.16,
+            optical_glass: true,
             blur_strength: 22.0,
             animations: true,
             animated_wallpaper: true,
