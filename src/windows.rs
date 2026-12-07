@@ -472,18 +472,24 @@ mod tests {
 
     #[test]
     fn download_drag_exposes_the_real_file_in_windows_shell_format() {
+        use std::io::Write;
         use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
         use windows::Win32::System::Ole::{
             OleInitialize, OleUninitialize, ReleaseStgMedium, CF_HDROP,
         };
         use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
-        let path = std::env::temp_dir().join(format!("Aurora — тест {}.txt", std::process::id()));
-        std::fs::write(&path, b"drag fixture").unwrap();
+        let mut fixture = tempfile::Builder::new()
+            .prefix("Aurora — тест ")
+            .suffix(".txt")
+            .tempfile()
+            .unwrap();
+        fixture.write_all(b"drag fixture").unwrap();
+        let path = fixture.path();
         let result = unsafe {
             OleInitialize(None).unwrap();
             let result = (|| {
-                let data = download_drag_data(&path)?;
+                let data = download_drag_data(path)?;
                 let mut medium = data.GetData(&FORMATETC {
                     cfFormat: CF_HDROP.0,
                     ptd: std::ptr::null_mut(),
@@ -504,8 +510,13 @@ mod tests {
             OleUninitialize();
             result
         };
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(result.unwrap(), (1, path.to_string_lossy().into_owned()));
+        let (count, name) = result.unwrap();
+        assert_eq!(count, 1);
+        // The shell can expand the short Windows name of the temp directory.
+        assert_eq!(
+            std::fs::canonicalize(name).unwrap(),
+            std::fs::canonicalize(path).unwrap()
+        );
     }
 
     #[test]
