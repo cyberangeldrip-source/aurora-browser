@@ -62,6 +62,7 @@ const icons = {
   menu: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   fullscreen: '<path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/>',
   search: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',
+  'zoom-in': '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5M8 10.5h5m-2.5-2.5v5"/>',
   lock: '<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V8a4 4 0 0 1 8 0v2"/>',
   globe: '<circle cx="12" cy="12" r="8"/><ellipse cx="12" cy="12" rx="3.5" ry="8"/><path d="M4 12h16"/>',
   private: '<circle cx="7" cy="15" r="3.5"/><circle cx="17" cy="15" r="3.5"/><path d="M10.5 15h3M4 9h16M7 9l1.5-4h7L17 9"/>',
@@ -1377,9 +1378,14 @@ function updateSettingsSection() {
     if ($('view-settings').hidden || panel.hidden) return;
     const body = $('panel-body');
     const visible = settingsSections.filter(section => !section.hidden);
-    const edge = body.getBoundingClientRect().top + 46;
+    const viewport = body.getBoundingClientRect();
+    const edge = viewport.top + 46;
     const atBottom = body.scrollTop > 0 && body.scrollHeight - body.scrollTop - body.clientHeight < 2;
-    const current = atBottom ? visible.at(-1) : visible.findLast(section => section.getBoundingClientRect().top <= edge) ?? visible[0];
+    const heading = document.activeElement?.closest('.settings-section-head h2');
+    const headingTop = heading?.getBoundingClientRect().top;
+    const current = atBottom
+      ? (headingTop >= viewport.top && headingTop < viewport.bottom ? heading.closest('.settings-section') : visible.at(-1))
+      : visible.findLast(section => section.getBoundingClientRect().top <= edge) ?? visible[0];
     for (const button of settingsJumpButtons) {
       if (button.dataset.settingsTarget === current?.id) button.setAttribute('aria-current', 'location');
       else button.removeAttribute('aria-current');
@@ -1420,6 +1426,7 @@ for (const button of settingsJumpButtons) {
     const section = $(button.dataset.settingsTarget);
     section.scrollIntoView({ block: 'start', behavior: liquidGlass.animated() ? 'smooth' : 'instant' });
     section.querySelector('h2').focus({ preventScroll: true });
+    updateSettingsSection();
   });
 }
 const palette = [['#7c5cff', 'Фиолетовый'], ['#438cfc', 'Синий'], ['#3eade0', 'Голубой'], ['#2fac8c', 'Мятный'],
@@ -1807,6 +1814,7 @@ function openPanel(view) {
     $('view-' + key).hidden = view !== key;
     panel.querySelector('[data-view="' + key + '"]').setAttribute('aria-current', String(view === key));
   }
+  panel.querySelector('.panel-sidebar [aria-current="true"]').scrollIntoView({ block: 'nearest', inline: 'nearest' });
   $('panel-title').textContent = viewTitles[view];
   $('settings-search').hidden = $('settings-jump').hidden = view !== 'settings';
   $('panel-body').scrollTop = 0;

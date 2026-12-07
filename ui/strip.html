@@ -151,7 +151,7 @@
       <h3 class="menu-caption">Текущая страница</h3>
       <button type="button" id="find-menu" data-command="find" data-icon="search">Найти на странице <kbd>Ctrl+F</kbd></button>
       <div class="menu-zoom">
-        <span>Масштаб страницы</span>
+        <span data-icon="zoom-in" aria-hidden="true"></span><span class="menu-zoom-label">Масштаб страницы</span>
         <div class="menu-zoom-actions" role="group" aria-label="Управление масштабом">
           <button type="button" data-action="zoom-out" data-icon="minus" title="Уменьшить страницу"></button>
           <button type="button" data-action="zoom-reset" id="zoom-label" title="Сбросить масштаб">100%</button>
@@ -237,22 +237,28 @@
             <p id="settings-filter-empty" class="settings-empty muted" role="status" hidden>Ничего не найдено. Попробуйте другое слово или очистите поиск.</p>
             <section class="settings-section" id="settings-look" aria-labelledby="settings-look-title">
               <header class="settings-section-head"><span class="settings-section-icon" data-icon="palette" aria-hidden="true"></span><div><h2 id="settings-look-title" tabindex="-1">Оформление</h2><p>Тема, стекло и расположение панелей.</p></div></header>
-              <h3>Тема и стекло</h3>
-              <div class="settings-card">
-                <label class="setting-row" for="theme"><span class="setting-copy"><strong>Цветовая тема</strong><small>Светлая, тёмная или как в Windows</small></span><select id="theme" data-setting="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option><option value="system">Как в системе</option></select></label>
-                <div class="setting-row"><label class="setting-copy" for="accent"><strong>Цвет акцента</strong><small>Подсветка кнопок и активных элементов</small></label><div id="swatches"><input type="color" id="accent" data-setting="accent" aria-label="Свой цвет"></div></div>
-                <label class="setting-row" for="glass-opacity"><span class="setting-copy"><strong>Плотность стекла</strong><small>Насколько стеклянные панели скрывают фон</small></span><span class="setting-slider"><input type="range" id="glass-opacity" data-setting="glass_opacity" min=".05" max=".45" step=".01"><span class="slider-value" data-range-for="glass-opacity" aria-hidden="true"></span></span></label>
-                <label class="setting-row" for="blur-strength"><span class="setting-copy"><strong>Размытие фона</strong><small>Насколько мягко виден фон за стеклом</small></span><span class="setting-slider"><input type="range" id="blur-strength" data-setting="blur_strength" min="4" max="64" step="1"><span class="slider-value" data-range-for="blur-strength" aria-hidden="true"></span></span></label>
-                <label class="setting-row" for="ui-scale"><span class="setting-copy"><strong>Масштаб интерфейса</strong><small>Меняет размер текста и элементов Aurora</small></span><span class="setting-slider"><input type="range" id="ui-scale" data-setting="ui_scale" min=".85" max="1.15" step=".05"><span class="slider-value" data-range-for="ui-scale" aria-hidden="true"></span></span></label>
-              </div>
-              <h3>Вкладки и панели</h3>
-              <div class="settings-card">
-                <label class="setting-row" for="compact"><span class="setting-copy"><strong>Компактная панель</strong><small>Уменьшает высоту адресной строки</small></span><input type="checkbox" class="switch" id="compact" data-setting="compact"></label>
-                <label class="setting-row" for="show-tabs"><span class="setting-copy"><strong>Ряд вкладок</strong><small>Показывает вкладки над адресной строкой</small></span><input type="checkbox" class="switch" id="show-tabs" data-setting="show_tab_row"></label>
-                <label class="setting-row" for="show-bookmark-bar"><span class="setting-copy"><strong>Панель закладок</strong><small>Показывает закладки под адресной строкой</small></span><input type="checkbox" class="switch" id="show-bookmark-bar" data-setting="show_bookmark_bar"></label>
-                <label class="setting-row" for="tab-previews"><span class="setting-copy"><strong>Карточки вкладок</strong><small>Показывает миниатюру при наведении</small></span><input type="checkbox" class="switch" id="tab-previews" data-setting="tab_previews"></label>
-                <label class="setting-row" for="animations"><span class="setting-copy"><strong>Анимации интерфейса</strong><small>Плавное открытие меню и переходы</small></span><input type="checkbox" class="switch" id="animations" data-setting="animations"></label>
-                <label class="setting-row" for="animated-wallpaper"><span class="setting-copy"><strong>Живой фон</strong><small>Анимирует фон на главной странице</small></span><input type="checkbox" class="switch" id="animated-wallpaper" data-setting="animated_wallpaper"></label>
+              <div class="settings-groups">
+                <div class="settings-group">
+                  <h3>Тема и стекло</h3>
+                  <div class="settings-card">
+                    <label class="setting-row" for="theme"><span class="setting-copy"><strong>Цветовая тема</strong><small>Светлая, тёмная или как в Windows</small></span><select id="theme" data-setting="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option><option value="system">Как в системе</option></select></label>
+                    <div class="setting-row"><label class="setting-copy" for="accent"><strong>Цвет акцента</strong><small>Подсветка кнопок и активных элементов</small></label><div id="swatches"><input type="color" id="accent" data-setting="accent" aria-label="Свой цвет" title="Свой цвет"></div></div>
+                    <label class="setting-row" for="glass-opacity"><span class="setting-copy"><strong>Плотность стекла</strong><small>Насколько стеклянные панели скрывают фон</small></span><span class="setting-slider"><input type="range" id="glass-opacity" data-setting="glass_opacity" min=".05" max=".45" step=".01"><span class="slider-value" data-range-for="glass-opacity" aria-hidden="true"></span></span></label>
+                    <label class="setting-row" for="blur-strength"><span class="setting-copy"><strong>Размытие фона</strong><small>Насколько мягко виден фон за стеклом</small></span><span class="setting-slider"><input type="range" id="blur-strength" data-setting="blur_strength" min="4" max="64" step="1"><span class="slider-value" data-range-for="blur-strength" aria-hidden="true"></span></span></label>
+                    <label class="setting-row" for="ui-scale"><span class="setting-copy"><strong>Масштаб интерфейса</strong><small>Меняет размер текста и элементов Aurora</small></span><span class="setting-slider"><input type="range" id="ui-scale" data-setting="ui_scale" min=".85" max="1.15" step=".05"><span class="slider-value" data-range-for="ui-scale" aria-hidden="true"></span></span></label>
+                  </div>
+                </div>
+                <div class="settings-group">
+                  <h3>Вкладки и панели</h3>
+                  <div class="settings-card">
+                    <label class="setting-row" for="compact"><span class="setting-copy"><strong>Компактная панель</strong><small>Уменьшает высоту адресной строки</small></span><input type="checkbox" class="switch" id="compact" data-setting="compact"></label>
+                    <label class="setting-row" for="show-tabs"><span class="setting-copy"><strong>Ряд вкладок</strong><small>Показывает вкладки над адресной строкой</small></span><input type="checkbox" class="switch" id="show-tabs" data-setting="show_tab_row"></label>
+                    <label class="setting-row" for="show-bookmark-bar"><span class="setting-copy"><strong>Панель закладок</strong><small>Показывает закладки под адресной строкой</small></span><input type="checkbox" class="switch" id="show-bookmark-bar" data-setting="show_bookmark_bar"></label>
+                    <label class="setting-row" for="tab-previews"><span class="setting-copy"><strong>Карточки вкладок</strong><small>Показывает миниатюру при наведении</small></span><input type="checkbox" class="switch" id="tab-previews" data-setting="tab_previews"></label>
+                    <label class="setting-row" for="animations"><span class="setting-copy"><strong>Анимации интерфейса</strong><small>Плавное открытие меню и переходы</small></span><input type="checkbox" class="switch" id="animations" data-setting="animations"></label>
+                    <label class="setting-row" for="animated-wallpaper"><span class="setting-copy"><strong>Живой фон</strong><small>Анимирует фон на главной странице</small></span><input type="checkbox" class="switch" id="animated-wallpaper" data-setting="animated_wallpaper"></label>
+                  </div>
+                </div>
               </div>
             </section>
             <section class="settings-section" id="settings-start" aria-labelledby="settings-start-title">
