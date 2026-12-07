@@ -424,6 +424,16 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
             if window.label() != "main" {
                 return;
             }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if matches!(
+                event,
+                tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+                    | tauri::WindowEvent::CloseRequested { .. }
+            ) {
+                chrome_store::close_popup(window.app_handle());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 browser::defer(window.app_handle(), |app| closing::window(&app));

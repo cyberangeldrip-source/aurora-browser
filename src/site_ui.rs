@@ -87,7 +87,6 @@ const PERMISSIONS: &[(COREWEBVIEW2_PERMISSION_KIND, &str, &str)] = &[
 #[derive(Clone, Serialize)]
 struct MenuRow {
     label: String,
-    #[serde(skip)]
     name: String,
     command: Option<i32>,
     enabled: bool,

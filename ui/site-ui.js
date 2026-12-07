@@ -51,26 +51,29 @@ function menuLabel(value) {
   return value.replace(/&&|&/g, match => match === '&&' ? '&' : '');
 }
 
+const pageMenuIcons = Object.freeze({ back: 'back', forward: 'forward', reload: 'reload', copy: 'copy', cut: 'cut', paste: 'clipboard',
+  saveAs: 'download', print: 'print', openLinkInNewTab: 'tabs', copyLinkLocation: 'link',
+  saveImageAs: 'download', inspectElement: 'plugin', selectAll: 'edit' });
+
 function renderPageMenu(items, back) {
   const menu = pageMenu();
   const content = menu.querySelector('.menu-items');
   const nodes = document.createDocumentFragment();
-  if (!back && activeSiteRequest?.link) {
+  const link = !back && activeSiteRequest?.link;
+  nodes.append(contextHeading(link ? 'link' : 'globe', link ? 'Ссылка' : back ? 'Дополнительные действия' : 'Действия на странице'));
+  if (link) {
     for (const [label, action] of [
       ['Открыть в новой вкладке', 'link_foreground'],
       ['Открыть в фоновой вкладке', 'link_background'],
     ]) {
-      const item = toText('button', '', label);
-      item.type = 'button';
-      item.setAttribute('role', 'menuitem');
-      item.addEventListener('click', () => finishSiteRequest(action));
+      const item = contextItem(label, 'tabs', () => finishSiteRequest(action));
+      if (action === 'link_foreground') item.classList.add('context-primary');
       nodes.append(item);
     }
   }
   if (back) {
-    const previous = button('Назад', 'back', '', back);
-    previous.append('Назад');
-    previous.setAttribute('role', 'menuitem');
+    const previous = contextItem('Назад', 'back', back);
+    previous.dataset.contextBack = '';
     nodes.append(previous);
   }
   for (const item of items) {
@@ -80,17 +83,15 @@ function renderPageMenu(items, back) {
       nodes.append(line);
       continue;
     }
-    const node = toText('button', '', menuLabel(item.label));
-    node.type = 'button';
-    node.setAttribute('role', 'menuitem');
+    const glyph = item.checked ? 'check' : (Object.hasOwn(pageMenuIcons, item.name) ? pageMenuIcons[item.name] : 'menu');
+    const node = contextItem(menuLabel(item.label), glyph, () => {
+      if (item.children.length) renderPageMenu(item.children, () => renderPageMenu(items, back));
+      else finishSiteRequest('select', { command: item.command });
+    });
     node.disabled = !item.enabled || (item.command === null && !item.children.length);
-    if (item.checked) node.prepend(icon('check'));
     if (item.children.length) {
       node.setAttribute('aria-haspopup', 'menu');
       node.append(icon('forward'));
-      node.addEventListener('click', () => renderPageMenu(item.children, () => renderPageMenu(items, back)));
-    } else {
-      node.addEventListener('click', () => finishSiteRequest('select', { command: item.command }));
     }
     nodes.append(node);
   }
@@ -218,8 +219,10 @@ async function openSiteControls() {
   const url = state.currentUrl;
   const protection = $('site-protection-mode');
   $('site-protection-row').hidden = !state.protectionSite || state.private;
-  protection.value = state.protectionSite?.[1] ?? '';
-  protection.disabled = false;
+  const globalProtectionOff = state.settings?.protection_mode === 'off';
+  protection.value = globalProtectionOff ? 'off' : state.protectionSite?.[1] ?? '';
+  protection.disabled = globalProtectionOff;
+  protection.title = globalProtectionOff ? 'Защита выключена в общих настройках' : '';
   protection.onchange = async () => {
     const previous = state.protectionSite?.[1] ?? '';
     protection.disabled = true;
@@ -232,7 +235,7 @@ async function openSiteControls() {
         status.textContent = String(error);
       }
     } finally {
-      if (revision === siteControlsRevision) protection.disabled = false;
+      if (revision === siteControlsRevision) protection.disabled = state.settings?.protection_mode === 'off';
     }
   };
   rows.replaceChildren();
@@ -332,7 +335,7 @@ function bindSiteUi() {
   $('site-logins-button').addEventListener('click', toggleSiteLogins);
   $('site-data-clear').addEventListener('click', async () => {
     const site = $('site-controls-origin').textContent;
-    if (!site || !await confirmAction('Очистить данные сайта?', site + ' · Будут удалены cookies и локальные данные. На сайте может потребоваться войти снова.', 'Очистить')) return;
+    if (!site || !await confirmAction('Очистить данные сайта?', site + ' · Будут удалены cookies и локальные данные. На сайте может потребоваться войти снова.', 'Очистить', 'danger')) return;
     if (await run('clear_current_site_data', { site })) toast('Данные сайта очищены. Обновите страницу.');
   });
   for (const element of [confirmDialog, bookmarkEditor, groupEditor]) element.addEventListener('close', refreshSiteRequest);

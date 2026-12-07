@@ -1275,6 +1275,25 @@ pub fn action(view: &Webview, action: &str) -> tauri::Result<()> {
                     "back" => native.GoBack(),
                     "forward" => native.GoForward(),
                     "reload" => native.Reload(),
+                    "reload-uncached" => {
+                        let fallback = native.clone();
+                        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                            move |result, _| {
+                                if result.is_err() {
+                                    fallback.Reload()
+                                } else {
+                                    Ok(())
+                                }
+                            },
+                        ));
+                        native
+                            .CallDevToolsProtocolMethod(
+                                windows::core::w!("Page.reload"),
+                                windows::core::w!("{\"ignoreCache\":true}"),
+                                &done,
+                            )
+                            .or_else(|_| native.Reload())
+                    }
                     "stop" => native.Stop(),
                     "print" => match native.cast::<ICoreWebView2_16>() {
                         Ok(print) => print.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER),

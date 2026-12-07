@@ -6,3 +6,12 @@
 ||browser.sentry-cdn.com^
 ||js.sentry-cdn.com^
 ||d2wy8f7a9ursnm.cloudfront.net^
+
+! Habr injects its own advertising placements into the page after load.
+habr.com##.fixed-banner-wrapper
+habr.com##.container-wrapper:has(> .container > .inner .banner > .inner > .advertising-info)
+habr.com##.tm-article-presenter__banner
+habr.com##.tm-adfox-banner__container
+habr.com##.adfox-banner-placeholder
+habr.com##.header-banner-wrapper:has(a[href^="https://effect.habr.com/a/"])
+habr.com##a[href^="https://effect.habr.com/a/"]

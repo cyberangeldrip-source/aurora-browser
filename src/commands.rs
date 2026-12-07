@@ -68,7 +68,24 @@ pub fn tab_action(app: AppHandle, action: String, id: Option<u32>) -> Result<(),
         }
         "back" | "forward" | "reload" | "stop" | "print" => {
             #[cfg(windows)]
-            crate::windows::action(&view, &action).map_err(|error| error.to_string())?;
+            {
+                let active_id = state.store_guard().tabs.active_id;
+                let protection_changed = action == "reload"
+                    && state
+                        .protection_reloads
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&active_id);
+                crate::windows::action(
+                    &view,
+                    if protection_changed {
+                        "reload-uncached"
+                    } else {
+                        &action
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+            }
             #[cfg(not(windows))]
             {
                 let script = match action.as_str() {
@@ -366,6 +383,12 @@ pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
         if settings.record_history != store.settings.record_history {
             store.tabs.recently_closed.clear();
         }
+        #[cfg(windows)]
+        if settings.protection_mode != store.settings.protection_mode {
+            mark_protection_reload(&state, &store, |site| {
+                settings.protection_for(site) != store.settings.protection_for(site)
+            });
+        }
         store.settings = settings.clone();
         if changed_retention {
             store.prune_history();
@@ -413,15 +436,42 @@ pub fn set_site_protection(
     let url = url::Url::parse(&tab.url).map_err(|error| error.to_string())?;
     let key =
         crate::core::protection::site_key(&url).ok_or("Для этой страницы нет настройки защиты")?;
+    #[cfg(windows)]
+    let previous = store.settings.protection_for(key);
     if let Some(mode) = mode {
         store.settings.protection_sites.insert(key.to_owned(), mode);
     } else {
         store.settings.protection_sites.remove(key);
     }
+    #[cfg(windows)]
+    if previous != store.settings.protection_for(key) {
+        mark_protection_reload(&state, &store, |site| site == key);
+    }
     state.save_settings(&store);
     drop(store);
     browser::sync(&app);
     Ok(())
+}
+
+#[cfg(windows)]
+fn mark_protection_reload(
+    state: &AppState,
+    store: &crate::core::store::Store,
+    changed: impl Fn(&str) -> bool,
+) {
+    let mut pending = state
+        .protection_reloads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    pending.retain(|id| store.tabs.tabs.iter().any(|tab| tab.id == *id));
+    for tab in &store.tabs.tabs {
+        if url::Url::parse(&tab.url)
+            .ok()
+            .is_some_and(|url| crate::core::protection::site_key(&url).is_some_and(&changed))
+        {
+            pending.insert(tab.id);
+        }
+    }
 }
 
 #[tauri::command]
@@ -452,7 +502,7 @@ pub async fn glass_frame(app: AppHandle, id: u32) -> Option<Value> {
             let Ok((width, height, top, _)) = layout::metrics(&handle) else { return };
             let Some(view) = browser::active_webview(&handle) else { return };
             if top > 0.0 && width > 0.0 && height > top {
-                crate::windows::capture_page_frame(&view, 75, move |image| {
+                crate::windows::capture_page_frame(&view, 88, move |image| {
                     let _ = send.try_send(json!({ "image": image, "width": width, "height": height - top, "top": top }));
                 });
             }
@@ -1084,7 +1134,10 @@ pub async fn browser_extensions(
         _ => return Err("Неизвестное действие с расширением".into()),
     };
     let view = windows_extensions::normal_view(&app)?;
-    let mut records = windows_extensions::request(view, request).await?;
+    let mut records = windows_extensions::request(view.clone(), request).await?;
+    if action == "list" {
+        records = windows_extensions::with_icons(view, records).await;
+    }
     #[cfg(target_arch = "x86_64")]
     for extension in &mut records {
         extension.has_popup = crate::chrome_store::has_popup(&app, &extension.id);

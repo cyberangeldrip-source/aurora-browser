@@ -9,23 +9,36 @@ const liquidGlass = (() => {
       gl_Position = vec4(position, 0.0, 1.0);
     }
   `;
-  // Sample a separable Gaussian kernel at reduced resolution.
+  const prefilter = `
+    precision highp float;
+    varying vec2 uv;
+    uniform sampler2D source;
+    uniform vec2 footprint;
+    void main() {
+      vec3 sum = vec3(0.0);
+      for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+          vec2 offset = (vec2(float(x), float(y)) - 1.5) * 0.25 * footprint;
+          sum += texture2D(source, uv + offset).rgb;
+        }
+      }
+      gl_FragColor = vec4(sum * 0.0625, 1.0);
+    }
+  `;
   const gaussian = `
     precision highp float;
     varying vec2 uv;
     uniform sampler2D source;
-    uniform vec2 stepSize;
+    uniform vec2 texel;
+    uniform float centerWeight;
+    uniform vec2 taps[10];
     void main() {
-      vec3 sum = texture2D(source, uv).rgb;
-      float total = 1.0;
-      for (int i = 1; i <= 8; i++) {
-        float tap = float(i);
-        float weight = exp(-tap * tap / 17.4);
-        vec2 offset = stepSize * tap;
-        sum += (texture2D(source, uv + offset).rgb + texture2D(source, uv - offset).rgb) * weight;
-        total += 2.0 * weight;
+      vec3 sum = texture2D(source, uv).rgb * centerWeight;
+      for (int i = 0; i < 10; i++) {
+        vec2 offset = texel * taps[i].x;
+        sum += (texture2D(source, uv + offset).rgb + texture2D(source, uv - offset).rgb) * taps[i].y;
       }
-      gl_FragColor = vec4(sum / total, 1.0);
+      gl_FragColor = vec4(sum, 1.0);
     }
   `;
   const glass = `
@@ -36,6 +49,7 @@ const liquidGlass = (() => {
     uniform vec2 viewport;
     uniform vec4 bounds;
     uniform float radius;
+    uniform float edgeStrength;
 
     vec2 sceneUV(vec2 point) { return vec2(point.x / viewport.x, 1.0 - point.y / viewport.y); }
 
@@ -56,7 +70,7 @@ const liquidGlass = (() => {
       float rim = 1.0 - smoothstep(0.0, min(21.0, radius), inside);
       float lower = smoothstep(0.24, 0.89, normal.y)
                   * smoothstep(size.y * 0.47, size.y * 0.85, point.y);
-      float lens = rim * lower;
+      float lens = rim * lower * edgeStrength;
       vec2 center = bounds.xy + point;
       vec3 color = texture2D(softScene, sceneUV(center)).rgb;
       if (lens > 0.01) {
@@ -68,7 +82,9 @@ const liquidGlass = (() => {
         );
         color = mix(color, channels, lens * 0.94);
       }
-      gl_FragColor = vec4(color, 1.0);
+      // Dither the final 8-bit conversion without introducing visible stripes.
+      float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      gl_FragColor = vec4(color + (noise - 0.5) / 255.0, 1.0);
     }
   `;
 
@@ -96,6 +112,13 @@ const liquidGlass = (() => {
     canvas.setAttribute('aria-hidden', 'true');
     const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power' });
     if (!gl) return null;
+    canvas.addEventListener('webglcontextlost', () => {
+      if (renderer?.canvas !== canvas) return;
+      owner?.classList.remove('glass-ready');
+      owner?.closest('#panel-overlay')?.classList.remove('glass-scene-ready');
+      canvas.remove();
+      renderer = undefined;
+    });
 
     function program(source, uniforms) {
       const result = gl.createProgram();
@@ -147,19 +170,63 @@ const liquidGlass = (() => {
       gl.bindTexture(gl.TEXTURE_2D, item);
     }
 
-    const blurProgram = program(gaussian, ['source', 'stepSize']);
-    const glassProgram = program(glass, ['scene', 'softScene', 'viewport', 'bounds', 'radius']);
+    const prefilterProgram = program(prefilter, ['source', 'footprint']);
+    const blurProgram = program(gaussian, ['source', 'texel', 'centerWeight', 'taps[0]']);
+    const glassProgram = program(glass, ['scene', 'softScene', 'viewport', 'bounds', 'radius', 'edgeStrength']);
     const buffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     const original = texture();
     const horizontal = target();
     const vertical = target();
+    const halfFloat = gl.getExtension('OES_texture_half_float');
+    let targetType = halfFloat && gl.getExtension('OES_texture_half_float_linear')
+      && gl.getExtension('EXT_color_buffer_half_float') ? halfFloat.HALF_FLOAT_OES : gl.UNSIGNED_BYTE;
+    const taps = new Float32Array(20);
     let uploaded;
     let blurred;
     let previousBlur;
     let width;
     let height;
+
+    function allocateTargets(w, h) {
+      for (const layer of [horizontal, vertical]) {
+        useTexture(0, layer.textureId);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, targetType, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, layer.fbo);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          if (targetType === gl.UNSIGNED_BYTE) return false;
+          targetType = gl.UNSIGNED_BYTE;
+          return allocateTargets(w, h);
+        }
+      }
+      return true;
+    }
+
+    function gaussianPass(source, destination, x, y, sigma) {
+      // A linear lookup combines two adjacent texels. The kernel leaves no gaps
+      // between samples, even at the strongest blur setting.
+      const falloff = -0.5 / (sigma * sigma);
+      let total = 1;
+      for (let pair = 0; pair < 10; pair++) {
+        const i = pair * 2 + 1;
+        const first = Math.exp(falloff * i * i);
+        const second = Math.exp(falloff * (i + 1) * (i + 1));
+        const weight = first + second;
+        taps[pair * 2] = weight ? i + second / weight : i;
+        taps[pair * 2 + 1] = weight;
+        total += 2 * weight;
+      }
+      for (let i = 1; i < taps.length; i += 2) taps[i] /= total;
+      const uniforms = drawWith(blurProgram);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, destination.fbo);
+      useTexture(0, source);
+      gl.uniform1i(uniforms.source, 0);
+      gl.uniform2f(uniforms.texel, x, y);
+      gl.uniform1f(uniforms.centerWeight, 1 / total);
+      gl.uniform2fv(uniforms['taps[0]'], taps);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
 
     function soften(sample, blur) {
       if (uploaded !== sample) {
@@ -168,36 +235,37 @@ const liquidGlass = (() => {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sample.image);
         uploaded = sample;
         blurred = null;
-        const scale = Math.min(0.53, 550 / Math.max(sample.width, sample.height));
-        width = Math.max(1, Math.round(sample.width * scale));
-        height = Math.max(1, Math.round(sample.height * scale));
-        for (const layer of [horizontal, vertical]) {
-          useTexture(0, layer.textureId);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-        }
       }
-      if (blurred === sample && previousBlur === blur) return;
-      const uniforms = drawWith(blurProgram);
+      if (blurred === sample && previousBlur === blur) return true;
+      let scale = Math.min(.8, 960 / Math.max(sample.width, sample.height));
+      const sigma = blur * .82;
+      while (scale * sigma > 6.5) scale *= .5;
+      const w = Math.max(1, Math.round(sample.width * scale));
+      const h = Math.max(1, Math.round(sample.height * scale));
+      if (w !== width || h !== height) {
+        if (!allocateTargets(w, h)) return false;
+        width = w;
+        height = h;
+      }
+      const uniforms = drawWith(prefilterProgram);
       gl.uniform1i(uniforms.source, 0);
       gl.viewport(0, 0, width, height);
-      const spread = blur * 0.165;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, horizontal.fbo);
-      useTexture(0, original);
-      gl.uniform2f(uniforms.stepSize, spread / sample.width, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindFramebuffer(gl.FRAMEBUFFER, vertical.fbo);
-      useTexture(0, horizontal.textureId);
-      gl.uniform2f(uniforms.stepSize, 0, spread / sample.height);
+      useTexture(0, original);
+      gl.uniform2f(uniforms.footprint, 1 / width, 1 / height);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gaussianPass(vertical.textureId, horizontal, 1 / width, 0, sigma * width / sample.width);
+      gaussianPass(horizontal.textureId, vertical, 0, 1 / height, sigma * height / sample.height);
       blurred = sample;
       previousBlur = blur;
+      return true;
     }
 
     return {
       canvas,
-      draw(sample, rect, radius, blur) {
-        soften(sample, blur);
-        const ratio = Math.min(window.devicePixelRatio || 1, 1.35, 960 / Math.max(rect.width, rect.height));
+      draw(sample, rect, radius, blur, edgeStrength) {
+        if (!soften(sample, blur)) return false;
+        const ratio = Math.min(window.devicePixelRatio || 1, 1.5, 1440 / Math.max(rect.width, rect.height));
         const outputWidth = Math.max(1, Math.round(rect.width * ratio));
         const outputHeight = Math.max(1, Math.round(rect.height * ratio));
         if (canvas.width !== outputWidth) canvas.width = outputWidth;
@@ -212,7 +280,9 @@ const liquidGlass = (() => {
         gl.uniform2f(uniforms.viewport, sample.width, sample.height);
         gl.uniform4f(uniforms.bounds, rect.left, rect.top - sample.top, rect.width, rect.height);
         gl.uniform1f(uniforms.radius, radius);
+        gl.uniform1f(uniforms.edgeStrength, edgeStrength);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+        return true;
       },
       release() {
         if (!uploaded) return;
@@ -221,23 +291,27 @@ const liquidGlass = (() => {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
         }
         blurred = uploaded = null;
+        width = height = undefined;
       },
     };
   }
 
   function paint() {
     if (!owner || !frame || !renderer || closing) return;
-    const rect = { left: 0, top: 0, width: owner.offsetWidth, height: owner.offsetHeight };
+    const scene = owner.closest('#panel-overlay');
+    const surface = scene ?? owner;
+    const rect = { left: 0, top: 0, width: surface.offsetWidth, height: surface.offsetHeight };
     if (rect.width < 4 || rect.height < 4) return;
-    for (let node = owner; node; node = node.offsetParent) {
+    for (let node = surface; node; node = node.offsetParent) {
       rect.left += node.offsetLeft + (node.offsetParent?.clientLeft ?? 0);
       rect.top += node.offsetTop + (node.offsetParent?.clientTop ?? 0);
     }
     const style = getComputedStyle(owner);
     const radius = Math.min(parseFloat(style.borderTopLeftRadius), rect.height / 2, rect.width / 2) || 16;
     const blur = parseFloat(style.getPropertyValue('--blur')) || 22;
-    renderer.draw(frame, rect, radius, blur);
+    if (!renderer.draw(frame, rect, radius, blur, scene ? 0 : 1)) return;
     owner.classList.add('glass-ready');
+    scene?.classList.add('glass-scene-ready');
   }
 
   function queueDraw() {
@@ -282,6 +356,10 @@ const liquidGlass = (() => {
       if (request !== job) return;
       const decoded = { image, width: sample.width, height: sample.height, top: sample.top };
       cache = { key: pageKey, time: performance.now(), frame: decoded };
+      if (owner && key === pageKey && !closing && !frame) {
+        frame = decoded;
+        queueDraw();
+      }
       if (!owner) releaseWhenIdle();
     } catch {
       // The translucent CSS surface still works if WebGL or the page sample is unavailable.
@@ -297,7 +375,7 @@ const liquidGlass = (() => {
     resize.unobserve(owner);
     owner.classList.remove('glass-ready');
     const layer = owner.closest('#panel-overlay') ?? owner;
-    layer.classList.remove('glass-leaving');
+    layer.classList.remove('glass-leaving', 'glass-scene-ready');
     layer.inert = false;
     renderer?.canvas.remove();
     owner = null;
@@ -344,8 +422,10 @@ const liquidGlass = (() => {
     if (owner === surface && !closing) {
       if (key !== pageKey) {
         owner.classList.remove('glass-ready');
+        owner.closest('#panel-overlay')?.classList.remove('glass-scene-ready');
         frame = null;
         key = pageKey;
+        prepare(pageKey, readFrame);
       }
       return;
     }
@@ -370,11 +450,9 @@ const liquidGlass = (() => {
     }
     if (renderer) {
       if (!reopening) {
-        owner.prepend(renderer.canvas);
+        (owner.closest('#panel-overlay') ?? owner).prepend(renderer.canvas);
         resize.observe(owner);
       }
-      // Keep the material fixed while the surface is visible. A capture can
-      // finish after the animation starts and is then used on the next open.
       if (!reopening) frame = fresh(pageKey);
       if (!frame) prepare(pageKey, readFrame);
       else if (!owner.classList.contains('glass-ready')) paint();

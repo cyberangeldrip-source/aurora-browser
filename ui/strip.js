@@ -33,6 +33,9 @@ const icons = {
   reload: '<path d="M19 11a7 7 0 1 0-2.1 5.8M19 5v6h-6"/>',
   home: '<path d="m4 11 8-7 8 7v8a1 1 0 0 1-1 1h-5v-5h-4v5H5a1 1 0 0 1-1-1z"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  trash: '<path d="M5 7h14m-9-3h4m-7 3 .7 11.4a1.7 1.7 0 0 0 1.7 1.6h5.2a1.7 1.7 0 0 0 1.7-1.6L17 7m-6 3.5v5.5m2-5.5v5.5"/>',
+  copy: '<rect x="8" y="8" width="11" height="12" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10"/>',
+  cut: '<circle cx="6.4" cy="7" r="2.4"/><circle cx="6.4" cy="17" r="2.4"/><path d="M8.5 8.3 20 17M8.5 15.7 20 7"/>',
   minus: '<path d="M5 12h14"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   print: '<path d="M7 8V3h10v5M7 16H4V9h16v7h-3M7 13h10v8H7zM17 11h.01"/>',
@@ -64,6 +67,7 @@ const icons = {
   private: '<circle cx="7" cy="15" r="3.5"/><circle cx="17" cy="15" r="3.5"/><path d="M10.5 15h3M4 9h16M7 9l1.5-4h7L17 9"/>',
   alert: '<path d="m10.5 4-8 14a1.5 1.5 0 0 0 1.3 2h16.4a1.5 1.5 0 0 0 1.3-2l-8-14a1.7 1.7 0 0 0-3 0ZM12 9v4m0 3h.01"/>',
   settings: '<path d="M4 6h6m4 0h6M4 12h10m4 0h2M4 18h3m4 0h9"/><circle cx="12" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="9" cy="18" r="2"/>',
+  palette: '<path d="M12 3.5a8.5 8.5 0 1 0 0 17h1.1a2.1 2.1 0 0 0 1.6-3.5 1.2 1.2 0 0 1 1-2h1.6a3.2 3.2 0 0 0 3.2-3.2A8.5 8.5 0 0 0 12 3.5Z"/><path d="M7.5 11h.01m3.3-3.6h.01m4.7.7h.01" stroke-width="2.6"/>',
   plugin: '<rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="m9 10-2 2 2 2m6-4 2 2-2 2m-2.7-3.5-.6 3"/>',
   extension: '<path d="M10 5.5V5a2 2 0 0 1 4 0v.5h3.2a1.8 1.8 0 0 1 1.8 1.8V10h.6a2 2 0 0 1 0 4H19v3.2a1.8 1.8 0 0 1-1.8 1.8H7.3a1.8 1.8 0 0 1-1.8-1.8V14H5a2 2 0 0 1 0-4h.5V7.3a1.8 1.8 0 0 1 1.8-1.8z"/><path d="M10 15.8h4" opacity=".55"/>',
   'external-link': '<path d="M13 5h6v6m0-6-9 9m7-.5V17a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3"/>',
@@ -284,6 +288,7 @@ function showState(next) {
     if (currentPanel === 'bookmarks') renderBookmarks();
     renderBookmarkStrip();
   }
+  if (currentPanel === 'bookmarks') updateBookmarkAdd();
   if (contextTabId && !next.tabs.some(tab => tab.id === contextTabId)) dismissLayer();
   if (pageChanged) {
     if (!siteControls().hidden) closeLayer();
@@ -502,14 +507,26 @@ let suppressTabClickUntil = 0;
 let finishTabSettle;
 
 function contextItem(label, glyph, click, danger = false) {
-  const node = button(label, glyph, danger ? 'context-danger' : '', click);
+  const node = button(label, glyph, danger ? 'context-action context-danger' : 'context-action', click);
   node.setAttribute('role', 'menuitem');
   node.append(toText('span', '', label));
   return node;
 }
 
+function contextHeading(glyph, label, detail = '') {
+  const heading = toText('div', 'context-heading', '');
+  const title = toText('div', '', '');
+  title.append(toText('strong', '', label));
+  if (detail) title.append(toText('span', '', detail));
+  heading.append(icon(glyph), title);
+  heading.setAttribute('aria-hidden', 'true');
+  return heading;
+}
+
 function presentBarContext(popup, items, x, anchor) {
   tabContextAnchor = anchor;
+  if (popup === tabBarContext) items.unshift(contextHeading('tabs', 'Панель вкладок'));
+  if (popup === bookmarkBarContext) items.unshift(contextHeading('star', 'Панель закладок'));
   popup.querySelector('.menu-items').replaceChildren(...items);
   popup.hidden = false;
   alignPopup(popup, x ?? anchor.getBoundingClientRect().left + 12);
@@ -524,7 +541,7 @@ function openTabContext(row, pointerX, groupMenu = false) {
   closeLayer();
   contextTabId = id;
   const anchor = groupMenu ? row : row.querySelector('.tab-select');
-  const items = [];
+  const items = [contextHeading(groupMenu ? 'group' : 'tabs', groupMenu ? 'Группа вкладок' : 'Вкладка', groupMenu ? tab.group?.name : tab.title)];
   const item = (label, glyph, action, danger) => items.push(contextItem(label, glyph, action, danger));
   const native = action => () => {
     dismissLayer();
@@ -628,8 +645,14 @@ document.addEventListener('contextmenu', e => {
 
 for (const popup of [...barContexts, addressContext, pageMenu(), bookmarkMenu, menu]) {
   popup.addEventListener('keydown', e => {
+    if (popup === pageMenu() && ['ArrowRight', 'ArrowLeft'].includes(e.key)) {
+      const item = e.key === 'ArrowRight' ? document.activeElement?.closest('[aria-haspopup="menu"]')
+        : popup.querySelector('[data-context-back]');
+      if (item && !item.disabled) { e.preventDefault(); item.click(); }
+      return;
+    }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
-    const items = [...popup.querySelectorAll('button:not([hidden]):not(:disabled)')];
+    const items = [...popup.querySelectorAll('button:not(:disabled)')].filter(item => item.getClientRects().length);
     if (!items.length) return;
     e.preventDefault();
     const index = items.indexOf(document.activeElement);
@@ -891,6 +914,7 @@ function updateReloadFrame(next) {
 }
 
 async function reloadWithTransition() {
+  await settingsQueue;
   const id = state.activeTabId;
   if (!id || !isWindows || state.loading || state.failed || state.private || state.mediaFullscreen || !liquidGlass.animated()) {
     return run('tab_action', { action: 'reload', id });
@@ -959,6 +983,9 @@ function setLayer() {
     const surface = dialog ?? (!panel.hidden ? settingsPanel : [pageMenu(), addressContext, siteControls(), bookmarkMenu, ...barContexts, downloads, extensions, updatePanel, menu, suggest, findPanel()].find(item => !item.hidden))
       ?? ($('page-problem').hidden ? null : $('page-problem-card'));
     const finding = surface === findPanel();
+    const trigger = surface === downloads ? $('downloads-button')
+      : surface === extensions ? $('extensions-button') : surface === updatePanel ? $('update-button') : null;
+    if (trigger) alignToolbarPopup(surface, trigger);
     if (surface && !tabPreview.hidden) closeTabPreview();
     backdrop.hidden = !surface || finding || surface.id === 'page-problem-card' || !panel.hidden || Boolean(dialog);
     chrome.inert = !panel.hidden || !welcome.hidden || Boolean(dialog);
@@ -1076,17 +1103,26 @@ function renderDownloadRows(items) {
       const meter = document.createElement('progress');
       meter.setAttribute('aria-label', 'Ход загрузки');
       meter.className = 'download-meter';
-      text.append(toText('strong', 'item-title', ''), toText('span', 'item-subtitle', ''), meter);
-      row.append(icon('download'), text, toText('div', 'download-actions', ''));
+      const meta = toText('div', 'download-meta', '');
+      meta.append(toText('span', 'item-badge download-status', ''), toText('span', 'item-subtitle download-size', ''));
+      const glyph = toText('span', 'surface-symbol download-glyph', '');
+      glyph.append(icon('download'));
+      text.append(toText('strong', 'item-title', ''), meta, meter, toText('p', 'download-error', ''));
+      row.append(glyph, text, toText('div', 'download-actions', ''));
     }
     known.delete(item.id);
     const title = row.querySelector('.item-title');
     title.textContent = title.title = item.name;
     const status = downloadLabels[item.status] ?? item.status;
+    row.dataset.status = item.status;
+    row.querySelector('.download-status').textContent = status;
     const size = item.total > 0 && item.status !== 'complete'
       ? formatBytes(item.received) + ' из ' + formatBytes(item.total)
       : item.received ? formatBytes(item.received) : '';
-    row.querySelector('.item-subtitle').textContent = [status, size, item.error].filter(Boolean).join(' · ');
+    row.querySelector('.download-size').textContent = size;
+    const error = row.querySelector('.download-error');
+    error.textContent = item.error ?? '';
+    error.hidden = !item.error;
     const meter = row.querySelector('progress');
     meter.hidden = item.status !== 'running' && item.status !== 'paused';
     if (item.total > 0) {
@@ -1110,14 +1146,17 @@ function renderDownloadRows(items) {
     }
     const signature = actions.map(([action]) => action).join(',');
     if (row.dataset.actions !== signature) {
+      const controls = row.querySelector('.download-actions');
+      const restoreFocus = controls.contains(document.activeElement);
       row.dataset.actions = signature;
-      row.querySelector('.download-actions').replaceChildren(...actions.map(([action, label, glyph]) =>
-        button(label, glyph, 'icon-button', async () => {
+      controls.replaceChildren(...actions.map(([action, label, glyph]) =>
+        button(label, glyph, action === 'cancel' ? 'icon-button action-danger' : action === 'open' || action === 'resume' ? 'icon-button action-emphasis' : 'icon-button', async () => {
           if (await run('download_action', { id: item.id, action })) {
             if (action === 'source') dismissLayer();
             else refreshDownloads();
           }
         })));
+      if (restoreFocus && !downloads.hidden) (controls.firstElementChild ?? $('downloads-folder')).focus({ preventScroll: true });
     }
     if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
   });
@@ -1218,13 +1257,14 @@ address.addEventListener('contextmenu', e => {
     addressEdit = { value: address.value, start: address.selectionStart, end: address.selectionEnd, tab: state.activeTabId };
   }
   closeLayer();
-  const items = [];
+  const items = [contextHeading('link', 'Адресная строка')];
   for (const [action, label, glyph] of [
-    ['cut', 'Вырезать', 'close'], ['copy', 'Копировать', 'restore'],
+    ['cut', 'Вырезать', 'cut'], ['copy', 'Копировать', 'copy'],
     ['paste', 'Вставить', 'clipboard'], ['go', 'Вставить и перейти', 'arrow'],
     ['select', 'Выделить всё', 'edit'],
   ]) {
     const item = contextItem(label, glyph, () => addressAction(action));
+    if (action === 'go') item.classList.add('context-primary');
     item.disabled = (action === 'cut' || action === 'copy') && addressEdit.start === addressEdit.end ||
       action === 'select' && !addressEdit.value;
     items.push(item);
@@ -1308,33 +1348,71 @@ address.addEventListener('keydown', (e) => {
 });
 
 const settingsControls = [...document.querySelectorAll('[data-setting]')];
-const settingsSections = [...$('view-settings').querySelectorAll('h2')]
-  .map(heading => ({ heading, card: heading.nextElementSibling }));
+const settingsSections = [...$('view-settings').querySelectorAll('.settings-section')];
+const sliderValues = [...$('view-settings').querySelectorAll('[data-range-for]')];
+const settingsJumpButtons = [...$('settings-jump').querySelectorAll('[data-settings-target]')];
+let settingsSectionFrame;
+function updateSettingsSection() {
+  if (settingsSectionFrame || $('view-settings').hidden || panel.hidden) return;
+  settingsSectionFrame = requestAnimationFrame(() => {
+    settingsSectionFrame = undefined;
+    if ($('view-settings').hidden || panel.hidden) return;
+    const body = $('panel-body');
+    const visible = settingsSections.filter(section => !section.hidden);
+    const edge = body.getBoundingClientRect().top + 46;
+    const atBottom = body.scrollTop > 0 && body.scrollHeight - body.scrollTop - body.clientHeight < 2;
+    const current = atBottom ? visible.at(-1) : visible.findLast(section => section.getBoundingClientRect().top <= edge) ?? visible[0];
+    for (const button of settingsJumpButtons) {
+      if (button.dataset.settingsTarget === current?.id) button.setAttribute('aria-current', 'location');
+      else button.removeAttribute('aria-current');
+    }
+  });
+}
+$('panel-body').addEventListener('scroll', updateSettingsSection, { passive: true });
 function filterSettings() {
   const words = $('settings-filter').value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   let visible = 0;
-  for (const { heading, card } of settingsSections) {
-    const section = heading.textContent.toLocaleLowerCase();
-    const rows = [...card.querySelectorAll('.setting-row')];
-    for (const row of rows) {
-      const text = section + ' ' + row.textContent.toLocaleLowerCase();
-      row.hidden = !words.every(word => text.includes(word));
+  for (const section of settingsSections) {
+    const heading = section.querySelector('h2').textContent;
+    let matches = false;
+    for (const card of section.querySelectorAll('.settings-card')) {
+      const subtitle = card.previousElementSibling?.matches('h3') ? card.previousElementSibling : null;
+      const prefix = `${heading} ${subtitle?.textContent ?? ''}`;
+      const contains = (element) => words.every(word => `${prefix} ${element.textContent}`.toLocaleLowerCase().includes(word));
+      const rows = [...card.querySelectorAll('.setting-row')];
+      for (const row of rows) row.hidden = !contains(row);
+      const found = rows.length ? rows.some(row => !row.hidden) : contains(card);
+      card.hidden = !found;
+      if (subtitle) subtitle.hidden = !found;
+      if (found && !card.closest('#system-settings[hidden], #profile-data-cleanup[hidden]')) matches = true;
     }
-    const found = rows.length ? rows.some(row => !row.hidden)
-      : words.every(word => (section + ' ' + card.textContent.toLocaleLowerCase()).includes(word));
-    card.hidden = heading.hidden = !found;
-    if (found && !card.closest('#system-settings[hidden], #profile-data-cleanup[hidden]')) visible++;
+    section.hidden = !matches;
+    if (matches) visible++;
   }
   $('settings-filter-empty').hidden = visible !== 0;
+  updateSettingsSection();
 }
 $('settings-filter').addEventListener('input', filterSettings);
-const palette = ['#7c5cff', '#438cfc', '#3eade0', '#2fac8c', '#eea342', '#ec6c9d', '#aa85d6'];
-for (const color of palette) {
+for (const button of settingsJumpButtons) {
+  button.addEventListener('click', () => {
+    if ($('settings-filter').value) {
+      $('settings-filter').value = '';
+      filterSettings();
+    }
+    const section = $(button.dataset.settingsTarget);
+    section.scrollIntoView({ block: 'start', behavior: liquidGlass.animated() ? 'smooth' : 'instant' });
+    section.querySelector('h2').focus({ preventScroll: true });
+  });
+}
+const palette = [['#7c5cff', 'Фиолетовый'], ['#438cfc', 'Синий'], ['#3eade0', 'Голубой'], ['#2fac8c', 'Мятный'],
+  ['#eea342', 'Янтарный'], ['#ec6c9d', 'Розовый'], ['#aa85d6', 'Сиреневый']];
+for (const [color, label] of palette) {
   const swatch = document.createElement('button');
   swatch.type = 'button';
   swatch.className = 'swatch';
   swatch.dataset.color = color;
-  swatch.title = color;
+  swatch.title = label;
+  swatch.setAttribute('aria-label', label);
   swatch.style.backgroundColor = color;
   swatch.addEventListener('click', () => changeSetting('accent', color, true));
   $('swatches').insertBefore(swatch, $('accent'));
@@ -1387,6 +1465,14 @@ function applySettings(settings) {
       }
       field.value = field.id === 'homepage' && !displayUrl(value) ? 'aurora://home' : value;
     }
+  }
+  for (const readout of sliderValues) {
+    const range = $(readout.dataset.rangeFor);
+    const value = range.valueAsNumber;
+    const formatted = range.id === 'blur-strength' ? `${value} px` : `${Math.round(value * 100)} %`;
+    readout.textContent = formatted;
+    range.setAttribute('aria-valuetext', formatted);
+    range.style.setProperty('--range-progress', `${100 * (value - Number(range.min)) / (Number(range.max) - Number(range.min))}%`);
   }
   $('reset-download-directory').disabled = !settings.download_directory;
   for (const swatch of document.querySelectorAll('.swatch')) {
@@ -1459,6 +1545,10 @@ function updateMigrationOptions() {
   for (const key of migrationFields) $('migration-' + key).disabled = !source?.[key] || migrationBusy;
   $('migration-retention').disabled = $('migration-history').disabled || !$('migration-history').checked;
   migrationButton.disabled = migrationBusy || !migrationFields.some(key => !$('migration-' + key).disabled && $('migration-' + key).checked);
+  const hint = $('migration-hint');
+  hint.textContent = migrationBusy ? 'Проверяем данные…' : !source ? 'Выберите найденный профиль или укажите его папку.'
+    : migrationButton.disabled ? 'Отметьте хотя бы один тип данных, доступный в этом профиле.' : '';
+  hint.hidden = !hint.textContent;
   migrationPreview.disabled = migrationButton.disabled;
   migrationRetry.hidden = !migrationRetryFields;
   migrationRetry.disabled = migrationBusy;
@@ -1644,7 +1734,7 @@ for (const format of Object.keys(migrationFormats)) {
   });
 }
 
-const viewTitles = { settings: 'Настройки', tabs: 'Вкладки', bookmarks: 'Закладки', transfer: 'Перенос данных', profiles: 'Профили и пароли', plugins: 'Плагины', about: 'О браузере' };
+const viewTitles = { settings: 'Настройки', tabs: 'Вкладки', bookmarks: 'Закладки', transfer: 'Перенос данных', profiles: 'Профили и пароли', plugins: 'Расширения', about: 'О браузере' };
 const supportCategory = $('support-category');
 const supportReport = $('support-report');
 const supportCopy = $('support-copy');
@@ -1700,8 +1790,9 @@ function openPanel(view) {
     panel.querySelector('[data-view="' + key + '"]').setAttribute('aria-current', String(view === key));
   }
   $('panel-title').textContent = viewTitles[view];
+  $('settings-search').hidden = $('settings-jump').hidden = view !== 'settings';
   $('panel-body').scrollTop = 0;
-  if (view === 'settings') loadSystemIntegration();
+  if (view === 'settings') { updateSettingsSection(); loadSystemIntegration(); }
   if (view === 'bookmarks') renderBookmarks();
   if (view === 'tabs') renderTabList();
   if (view === 'plugins') { loadPlugins(); loadBrowserExtensions(); }
@@ -1729,11 +1820,13 @@ function collectionItem(item, open, onClose, closeLabel, isTab = false) {
   row.className = 'item';
   const link = toText('button', 'item-text', '');
   link.type = 'button';
+  link.title = item.title || displayUrl(item.url);
   const subtitle = item.folder?.length ? item.folder.join(' / ') + ' · ' + item.url
     : item.group ? (item.group.name || 'Группа') + ' · ' + displayUrl(item.url) : displayUrl(item.url);
   link.append(toText('strong', 'item-title', item.title), toText('span', 'item-subtitle', subtitle));
   link.addEventListener('click', open);
-  row.append(favicon(item.url, item.title, isTab ? item : null, isTab ? null : item), link, button(closeLabel, 'close', 'icon-button', onClose));
+  row.append(favicon(item.url, item.title, isTab ? item : null, isTab ? null : item), link,
+    button(closeLabel, isTab ? 'close' : 'trash', isTab ? 'icon-button' : 'icon-button action-danger', onClose));
   return row;
 }
 function renderTabList() {
@@ -1743,6 +1836,12 @@ function renderTabList() {
   $('tab-items').replaceChildren(...tabs.map((tab) => {
     const row = collectionItem(tab, () => selectTab(tab.id), () => closeTab(tab.id), 'Закрыть вкладку', true);
     row.classList.toggle('active', tab.id === state.activeTabId);
+    if (tab.id === state.activeTabId) {
+      row.querySelector('.item-text').setAttribute('aria-current', 'true');
+      const current = toText('span', 'tab-list-current', 'Текущая');
+      current.setAttribute('aria-hidden', 'true');
+      row.lastElementChild.before(current);
+    }
     const group = button('Группа вкладок', 'group', 'icon-button', () => openGroupEditor(tab));
     group.disabled = Boolean(tab.pinned);
     group.dataset.editGroup = tab.id;
@@ -1837,26 +1936,49 @@ function renderBookmarks() {
   const editing = focused?.dataset.bookmarkEdit;
   const gripping = focused?.closest('.bookmark-grip')?.closest('.item')?.dataset.bookmarkId;
   const query = $('bookmark-filter').value.trim().toLocaleLowerCase('ru');
-  const bookmarks = state.bookmarks.filter((b) => [b.title, b.url, ...(b.folder ?? [])].join(' ').toLocaleLowerCase('ru').includes(query));
+  const scope = $('bookmark-scope').value;
+  const bookmarks = state.bookmarks.filter(b =>
+    (scope !== 'bar' || b.on_bar !== false) && (scope !== 'folders' || b.folder?.length) &&
+    [b.title, b.url, ...(b.folder ?? [])].join(' ').toLocaleLowerCase('ru').includes(query));
+  $('bookmark-summary').textContent = `Показано ${bookmarks.length} из ${state.bookmarks.length}`;
+  updateBookmarkAdd();
   const rows = bookmarks.map(b => {
-    const row = collectionItem(b, () => navigate(b.url),
-      () => run('remove_bookmark_by_id', { id: b.id }), 'Удалить закладку');
+    const row = collectionItem(b, () => navigate(b.url), async () => {
+      if (await confirmAction('Удалить закладку?', b.title, 'Удалить', 'danger')) {
+        await run('remove_bookmark_by_id', { id: b.id });
+      }
+    }, 'Удалить закладку');
     row.dataset.bookmarkId = b.id;
     const grip = button('Переместить закладку', 'grip', 'icon-button bookmark-grip', () => {});
-    grip.draggable = true;
+    grip.draggable = !query && scope === 'all';
+    grip.disabled = !grip.draggable;
     grip.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
-    grip.title = 'Переместить закладку (Alt+↑ / Alt+↓)';
+    grip.title = grip.draggable ? 'Переместить закладку (Alt+↑ / Alt+↓)' : 'Очистите фильтр, чтобы изменить порядок';
     row.prepend(grip);
+    if (b.on_bar !== false) row.lastElementChild.before(toText('span', 'item-badge', 'На панели'));
     const edit = button('Изменить закладку', 'edit', 'icon-button', () => openBookmarkEditor(b));
     edit.dataset.bookmarkEdit = b.id;
     row.lastElementChild.before(edit);
     return row;
   });
-  $('bookmarks').replaceChildren(...(rows.length ? rows : [toText('p', 'muted', query ? 'Ничего не найдено.' : 'Здесь появятся сохранённые сайты.')]));
+  $('bookmarks').replaceChildren(...(rows.length ? rows : [toText('p', 'collection-empty', query || scope !== 'all' ? 'Подходящих закладок нет.' : 'Добавьте текущую страницу или нажмите звёздочку в адресной строке.')]));
   if (editing) focusBookmarkEditorButton(editing);
   if (gripping) $('bookmarks').querySelector('[data-bookmark-id="' + gripping + '"] .bookmark-grip')?.focus();
 }
 $('bookmark-filter').addEventListener('input', renderBookmarks);
+$('bookmark-scope').addEventListener('change', renderBookmarks);
+function updateBookmarkAdd() {
+  const add = $('bookmark-add-current');
+  add.disabled = !state.canBookmark || state.bookmarked;
+  add.title = state.bookmarked ? 'Страница уже в закладках' : !state.canBookmark ? 'На этой странице закладку добавить нельзя' : 'Добавить открытую страницу';
+}
+$('bookmark-add-current').addEventListener('click', async () => {
+  if (!state.canBookmark || state.bookmarked) return;
+  $('bookmark-add-current').disabled = true;
+  await toggleBookmark();
+  await resync();
+  updateBookmarkAdd();
+});
 
 const bookmarkList = $('bookmarks');
 let draggingBookmark;
@@ -1972,6 +2094,16 @@ bookmarkEditor.querySelector('form').addEventListener('submit', async e => {
 function alignPopup(popup, left) {
   popup.style.left = Math.max(8, Math.min(left, innerWidth - popup.offsetWidth - 8)) + 'px';
 }
+function alignToolbarPopup(popup, trigger) {
+  const anchor = trigger.getBoundingClientRect();
+  if (!anchor.width) {
+    popup.style.removeProperty('left');
+    popup.style.removeProperty('right');
+    return;
+  }
+  popup.style.right = 'auto';
+  alignPopup(popup, anchor.right - popup.offsetWidth);
+}
 function closeBookmarkMenu() {
   bookmarkAnchor?.setAttribute('aria-expanded', 'false');
   bookmarkAnchor = undefined;
@@ -2034,8 +2166,9 @@ function renderBookmarkFolder(items, depth, back) {
   });
   save.disabled = !state.canBookmark;
   save.append(toText('span', 'bookmark-label', label));
-  content.replaceChildren(rows, save);
-  content.firstElementChild?.focus({ preventScroll: true });
+  const folder = items[0].folder.slice(0, depth).join(' / ');
+  content.replaceChildren(contextHeading('folder', 'Папка закладок', folder), rows, save);
+  content.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
 }
 function renderBookmarkStrip() {
   bookmarkTheme = root.dataset.theme;
@@ -2162,11 +2295,13 @@ $('plugin-save').addEventListener('click', async () => {
   }
 });
 
-function confirmAction(title, explanation, label) {
+function confirmAction(title, explanation, label, tone = 'primary') {
   if (confirmDialog.open) return Promise.resolve(false);
   $('confirm-title').textContent = title;
   $('confirm-text').textContent = explanation;
   $('confirm-action').textContent = label;
+  $('confirm-action').classList.toggle('danger', tone === 'danger');
+  $('confirm-action').classList.toggle('action-primary', tone !== 'danger');
   confirmDialog.returnValue = '';
   return new Promise((resolve) => {
     confirmDialog.addEventListener('close', () => {
@@ -2195,7 +2330,11 @@ $('import-file').addEventListener('change', async (e) => {
   e.currentTarget.value = '';
   if (!file) return;
   if (file.size > 8 * 1024 * 1024) return toast('Допустимый размер файла — до 8 МБ');
-  try { $('data-io').value = await file.text(); } catch { toast('Не удалось прочитать файл'); }
+  try {
+    $('data-io').value = await file.text();
+    $('backup-file-status').textContent = `Выбран файл «${file.name}». Нажмите «Восстановить из копии», чтобы проверить его содержимое.`;
+    $('backup-file-status').hidden = false;
+  } catch { toast('Не удалось прочитать файл'); }
 });
 $('import').addEventListener('click', async () => {
   const payload = $('data-io').value.trim();
@@ -2216,7 +2355,7 @@ $('import').addEventListener('click', async () => {
   }
 });
 $('clear').addEventListener('click', async () => {
-  if (await confirmAction('Очистить историю?', 'Из списка будут удалены все посещения.', 'Очистить') && await run('history_clear')) {
+  if (await confirmAction('Очистить историю?', 'Из списка будут удалены все посещения.', 'Очистить', 'danger') && await run('history_clear')) {
     toast('История очищена');
   }
 });
@@ -2236,7 +2375,7 @@ cleanupButton.addEventListener('click', async () => {
   if (!names.length) return;
   const details = 'За всё время: ' + names.join(', ') + '.'
     + (fields.cookies || fields.storage ? ' На некоторых сайтах потребуется войти заново.' : '');
-  if (!await confirmAction('Очистить данные профиля?', details, 'Очистить')) return;
+  if (!await confirmAction('Очистить данные профиля?', details, 'Очистить', 'danger')) return;
   cleaningProfile = true;
   updateCleanup();
   if (await run('clear_profile_site_data', fields)) {
@@ -2302,8 +2441,12 @@ $('menu-button').addEventListener('click', () => {
   closeLayer();
   menu.hidden = !opening;
   setLayer();
-  if (opening) menu.querySelector('button').focus({ preventScroll: true });
+  if (opening) {
+    menu.querySelector('.menu-items').scrollTop = 0;
+    menu.querySelector('[data-command="newtab"]').focus({ preventScroll: true });
+  }
 });
+$('main-menu-close').addEventListener('click', dismissLayer);
 $('newtab').addEventListener('click', () => newTab());
 $('brand').addEventListener('click', () => dispatch('home'));
 $('bookmark').addEventListener('click', toggleBookmark);

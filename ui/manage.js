@@ -26,6 +26,7 @@ async function loadSystemIntegration() {
     ? 'Aurora открывает веб-ссылки'
     : 'Выберите Aurora в настройках Windows';
   defaultBrowserButton.textContent = status.default_browser ? 'Настройки Windows' : 'Назначить';
+  defaultBrowserButton.classList.toggle('action-primary', !status.default_browser);
 }
 
 autostartControl.addEventListener('change', async () => {
@@ -59,10 +60,13 @@ async function loadProfiles() {
   const info = await run('profiles_list');
   if (!info) return;
   $('profile-list').replaceChildren(...info.profiles.map(profile => {
-    const row = toText('div', 'item', '');
-    row.append(toText('strong', 'item-text item-title', profile.name));
+    const row = toText('div', 'item profile-item', '');
+    const marker = toText('span', 'surface-symbol', '');
+    marker.append(icon('account'));
+    row.append(marker, toText('strong', 'item-text item-title', profile.name));
     if (profile.id === info.current) {
-      row.append(toText('span', 'muted', 'Текущий'));
+      row.classList.add('active');
+      row.append(toText('span', 'item-badge current-badge', 'Текущий профиль'));
     } else {
       const open = toText('button', 'pill', 'Открыть в новом окне');
       open.addEventListener('click', () => run('profile_open', { id: profile.id }));
@@ -88,6 +92,7 @@ function resetVaultEditor() {
   $('vault-save').reset();
   $('vault-site').readOnly = $('vault-user').readOnly = false;
   $('vault-cancel').hidden = true;
+  $('vault-form-title').textContent = 'Добавить вход';
 }
 function renderVault() {
   const query = $('vault-filter').value.trim().toLowerCase();
@@ -104,11 +109,12 @@ function renderVault() {
       $('vault-user').value = username;
       $('vault-site').readOnly = $('vault-user').readOnly = true;
       $('vault-cancel').hidden = false;
+      $('vault-form-title').textContent = 'Заменить пароль';
       $('vault-secret').value = '';
       $('vault-secret').focus();
     });
-    const remove = button('Удалить сохранённый вход', 'close', 'icon-button', async () => {
-      if (await confirmAction('Удалить сохранённый вход?', site + ' · ' + vaultAccountLabel(record), 'Удалить')) {
+    const remove = button('Удалить сохранённый вход', 'trash', 'icon-button action-danger', async () => {
+      if (await confirmAction('Удалить сохранённый вход?', site + ' · ' + vaultAccountLabel(record), 'Удалить', 'danger')) {
         const records = await run('password_manage', { action: 'remove', site, username, id });
         if (Array.isArray(records)) {
           if (vaultEditing === record) resetVaultEditor();
@@ -120,7 +126,7 @@ function renderVault() {
     row.append(label, edit, remove);
     return row;
   }));
-  if (!visible.length) $('vault-list').append(toText('p', 'muted', query ? 'Входы не найдены.' : 'Здесь будут сохранённые входы.'));
+  if (!visible.length) $('vault-list').append(toText('p', 'collection-empty', query ? 'Входы не найдены.' : 'Сохранённых входов пока нет.'));
 }
 async function loadVault() {
   if (!isWindows) return;
@@ -149,20 +155,35 @@ submitForm($('vault-save'), async () => {
 $('browser-extension-card').hidden = !isWindows;
 const extensionLoads = new WeakMap();
 let extensionRecords = [];
+function extensionIcon(record) {
+  if (!record.icon) return null;
+  const image = document.createElement('img');
+  image.className = 'extension-icon';
+  image.src = record.icon;
+  image.alt = '';
+  image.draggable = false;
+  return image;
+}
 function renderPinnedExtensions() {
   const strip = $('pinned-extensions');
   const ids = (settingsDraft ?? state.settings)?.pinned_extensions ?? [];
   strip.replaceChildren(...ids.map(id => extensionRecords.find(record => record.id === id && record.enabled)).filter(Boolean).map(record => {
-    const node = button(record.name, '', 'icon-button', () => openExtension(record));
-    node.textContent = Array.from(record.name.trim())[0]?.toUpperCase() ?? '·';
+    const node = button(record.name, '', 'icon-button', () => openExtension(record, node));
+    const image = extensionIcon(record);
+    if (image) node.replaceChildren(image);
+    else node.textContent = Array.from(record.name.trim())[0]?.toUpperCase() ?? '·';
     return node;
   }));
   strip.hidden = !strip.children.length || Boolean(state.private);
 }
-function openExtension(record) {
+function openExtension(record, trigger = $('extensions-button')) {
   if (!record.has_popup) return openPanel('plugins');
+  const { right, bottom } = trigger.getBoundingClientRect();
+  const scale = window.devicePixelRatio || 1;
   closeLayer();
-  return run('open_extension_popup', { id: record.id });
+  return run('open_extension_popup', {
+    id: record.id, anchorRight: right * scale, anchorBottom: bottom * scale
+  });
 }
 async function loadBrowserExtensions(list = $('browser-extensions'), quick = false) {
   if (!isWindows) return;
@@ -180,8 +201,12 @@ async function loadBrowserExtensions(list = $('browser-extensions'), quick = fal
   renderPinnedExtensions();
   const visible = quick ? records.filter(record => record.enabled) : records;
   list.replaceChildren(...visible.map(record => {
-    const row = toText('div', 'item', '');
-    const label = toText('strong', 'item-text item-title', record.name);
+    const row = toText('div', 'item extension-item', '');
+    const label = toText('span', 'item-text', '');
+    const name = toText('strong', 'item-title', record.name);
+    name.title = record.name;
+    const pinned = ((settingsDraft ?? state.settings)?.pinned_extensions ?? []).includes(record.id);
+    label.append(name, toText('small', 'item-subtitle', record.enabled ? (pinned ? 'Закреплено на панели' : 'Включено') : 'Выключено'));
     const enabled = document.createElement('input');
     enabled.type = 'checkbox';
     enabled.className = 'switch';
@@ -197,24 +222,38 @@ async function loadBrowserExtensions(list = $('browser-extensions'), quick = fal
         list.querySelector('input[data-extension-id="' + CSS.escape(record.id) + '"]')?.focus();
       }
     });
+    const image = extensionIcon(record);
+    if (image) row.append(image);
+    else {
+      const marker = toText('span', 'surface-symbol', '');
+      marker.append(icon('extension'));
+      row.append(marker);
+    }
     row.append(label);
     if (record.enabled) {
-      if (record.has_popup) row.append(button('Открыть ' + record.name, 'external', 'icon-button extension-action', () => openExtension(record)));
-      const ids = (settingsDraft ?? state.settings)?.pinned_extensions ?? [];
-      const pinned = ids.includes(record.id);
+      if (record.has_popup) {
+        const open = button('Открыть ' + record.name, 'external', 'pill action-primary extension-action', () => openExtension(record));
+        open.append(toText('span', '', 'Открыть'));
+        row.append(open);
+      }
       const pin = button(pinned ? 'Открепить ' + record.name : 'Закрепить ' + record.name, 'pin', 'icon-button', () => {
         const old = (settingsDraft ?? state.settings)?.pinned_extensions ?? [];
         changeSetting('pinned_extensions', old.includes(record.id) ? old.filter(id => id !== record.id) : [...old, record.id], true);
         renderPinnedExtensions();
-        loadBrowserExtensions(list, quick);
+        loadBrowserExtensions(list, quick).then(() => {
+          if (document.activeElement === document.body && !list.closest('[hidden]')) {
+            list.querySelector('[data-extension-pin="' + CSS.escape(record.id) + '"]')?.focus();
+          }
+        });
       });
+      pin.dataset.extensionPin = record.id;
       pin.setAttribute('aria-pressed', String(pinned));
       row.append(pin);
     }
     if (quick) return row;
     row.append(enabled);
-    const remove = button('Удалить расширение', 'close', 'icon-button', async () => {
-      if (await confirmAction('Удалить расширение?', record.name, 'Удалить')) {
+    const remove = button('Удалить расширение', 'trash', 'icon-button action-danger', async () => {
+      if (await confirmAction('Удалить расширение?', record.name, 'Удалить', 'danger')) {
         await run('browser_extensions', { action: 'remove', value: record.id });
         await loadBrowserExtensions();
       }
@@ -222,7 +261,7 @@ async function loadBrowserExtensions(list = $('browser-extensions'), quick = fal
     row.append(remove);
     return row;
   }));
-  if (!visible.length) list.append(toText('p', 'muted', quick ? 'Активных расширений пока нет.' : 'Установленные расширения появятся здесь.'));
+  if (!visible.length) list.append(toText('p', 'collection-empty', quick ? 'Активных расширений нет. Их можно включить в управлении расширениями.' : 'Расширений пока нет. Добавьте расширение из магазина или из папки.'));
 }
 let pinnedExtensionRetry;
 async function syncPinnedExtensions(retry = false) {

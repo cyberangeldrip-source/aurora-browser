@@ -1,16 +1,20 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Cursor, Read};
 use std::path::{Component, Path};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Manager, Webview};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Webview, WindowEvent};
 use url::Url;
 use webview2_com::take_pwstr;
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+use webview2_com::AcceleratorKeyPressedEventHandler;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2_2, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+};
 use windows::core::{Interface, PWSTR};
 use zip::ZipArchive;
 
@@ -18,6 +22,7 @@ use crate::{core::store::AppState, windows_extensions};
 
 const MAX_PACKAGE: u64 = 64 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 256 * 1024 * 1024;
+const POPUP_LABEL: &str = "extension-popup";
 
 #[derive(Clone, Serialize)]
 pub struct Details {
@@ -36,7 +41,11 @@ struct Package {
 }
 
 #[derive(Default)]
-pub struct ChromeStore(Mutex<Option<Package>>, tokio::sync::Mutex<()>);
+pub struct ChromeStore(
+    Mutex<Option<Package>>,
+    tokio::sync::Mutex<()>,
+    tokio::sync::Mutex<()>,
+);
 
 #[derive(Serialize, Deserialize)]
 struct Managed {
@@ -465,7 +474,13 @@ pub fn has_popup(app: &AppHandle, id: &str) -> bool {
 }
 
 #[tauri::command]
-pub async fn open_extension_popup(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn open_extension_popup(
+    app: AppHandle,
+    id: String,
+    anchor_right: f64,
+    anchor_bottom: f64,
+) -> Result<(), String> {
+    let _opening = app.state::<ChromeStore>().inner().2.lock().await;
     let view = windows_extensions::normal_view(&app)?;
     if app
         .state::<AppState>()
@@ -492,39 +507,105 @@ pub async fn open_extension_popup(app: AppHandle, id: String) -> Result<(), Stri
     let base =
         Url::parse(&format!("chrome-extension://{id}/")).map_err(|error| error.to_string())?;
     let url = base.join(&popup).map_err(|error| error.to_string())?;
-    let label = format!("extension-popup-{id}");
-    if let Some(window) = app.get_webview_window(&label) {
-        return window.set_focus().map_err(|error| error.to_string());
+    if let Some(window) = app.get_webview_window(POPUP_LABEL) {
+        return window.destroy().map_err(|error| error.to_string());
     }
     let main = app.get_window("main").ok_or("Окно Aurora закрыто")?;
     let scale = main.scale_factor().map_err(|error| error.to_string())?;
-    let origin = main
-        .outer_position()
+    let origin = main.inner_position().map_err(|error| error.to_string())?;
+    let client = main.inner_size().map_err(|error| error.to_string())?;
+    let strip_top = crate::layout::chrome_top(&main, 1.0).map_err(|error| error.to_string())?;
+    let right = f64::from(origin.x) + anchor_right.clamp(0.0, f64::from(client.width));
+    let below = f64::from(origin.y)
+        + anchor_bottom.clamp(0.0, f64::from(client.height))
+        + (strip_top + 6.0) * scale;
+    let monitor = main
+        .monitor_from_point(right, below)
         .map_err(|error| error.to_string())?
-        .to_logical::<f64>(scale);
-    let size = main
-        .inner_size()
-        .map_err(|error| error.to_string())?
-        .to_logical::<f64>(scale);
-    let mut builder =
-        tauri::webview::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(url))
-            .owner_raw(main.hwnd().map_err(|error| error.to_string())?)
-            .title(record.name)
-            .inner_size(390.0, 520.0)
-            .position(origin.x + (size.width - 450.0).max(0.0), origin.y + 90.0)
-            .skip_taskbar(true)
-            .browser_extensions_enabled(true)
-            .on_navigation(move |url| {
-                url.scheme() == "chrome-extension" && url.host_str() == Some(&id)
-            })
-            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+        .or(main.current_monitor().map_err(|error| error.to_string())?)
+        .ok_or("Монитор окна Aurora недоступен")?;
+    let work = monitor.work_area();
+    let top = f64::from(work.position.y);
+    let work_bottom = top + f64::from(work.size.height);
+    let desired_height = (570.0 * scale).round();
+    let enough_room = (180.0 * scale).min(f64::from(work.size.height));
+    let y = below.clamp(top, (work_bottom - enough_room).max(top));
+    let size = PhysicalSize::new(
+        ((400.0 * scale).round() as u32).min(work.size.width).max(1),
+        desired_height.min(work_bottom - y).floor().max(1.0) as u32,
+    );
+    let x = (right - f64::from(size.width)).clamp(
+        f64::from(work.position.x),
+        f64::from(work.position.x) + f64::from(work.size.width.saturating_sub(size.width)),
+    );
+    let logical = size.to_logical::<f64>(scale);
+    let mut builder = tauri::webview::WebviewWindowBuilder::new(
+        &app,
+        POPUP_LABEL,
+        tauri::WebviewUrl::External(url),
+    )
+    .owner_raw(main.hwnd().map_err(|error| error.to_string())?)
+    .title(record.name)
+    .decorations(false)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .inner_size(logical.width, logical.height)
+    .visible(false)
+    .skip_taskbar(true)
+    .browser_extensions_enabled(true)
+    .on_navigation(move |url| url.scheme() == "chrome-extension" && url.host_str() == Some(&id))
+    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
     if std::env::var_os("AURORA_DATA_DIR").is_some()
         || !app.state::<crate::profiles::ActiveProfile>().id.is_empty()
     {
         builder = builder.data_directory(app.state::<AppState>().data_dir.join("WebView"));
     }
-    builder.build().map_err(|error| error.to_string())?;
+    let window = builder.build().map_err(|error| error.to_string())?;
+    let result = (|| {
+        window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))?;
+        window.set_size(size)?;
+        let popup = window.clone();
+        let activated = AtomicBool::new(false);
+        window.on_window_event(move |event| match event {
+            WindowEvent::Focused(true) => activated.store(true, Ordering::Relaxed),
+            WindowEvent::Focused(false) if activated.load(Ordering::Relaxed) => {
+                let _ = popup.destroy();
+            }
+            _ => {}
+        });
+        let keyboard_app = app.clone();
+        window.with_webview(move |webview| unsafe {
+            let _ = webview.controller().add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut kind = Default::default();
+                    let mut key = 0;
+                    args.KeyEventKind(&mut kind)?;
+                    args.VirtualKey(&mut key)?;
+                    if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && key == 0x1B {
+                        args.SetHandled(true)?;
+                        crate::browser::defer(&keyboard_app, |app| close_popup(&app));
+                    }
+                    Ok(())
+                })),
+                &mut 0,
+            );
+        })?;
+        window.show()?;
+        window.set_focus()
+    })();
+    if let Err(error) = result {
+        let _ = window.destroy();
+        return Err(error.to_string());
+    }
     Ok(())
+}
+
+pub fn close_popup(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(POPUP_LABEL) {
+        let _ = window.destroy();
+    }
 }
 
 pub fn start_updates(app: AppHandle) {

@@ -1,9 +1,10 @@
 use std::cell::RefCell;
+use std::rc::Rc;
 use tauri::{AppHandle, Manager};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     take_pwstr, DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler,
-    WebResourceRequestedEventHandler,
+    NavigationStartingEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Interface, HSTRING, PWSTR};
 
@@ -23,7 +24,35 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, id: u32) -> windows:
         )?;
     let cosmetic_app = app.clone();
     let app = app.clone();
-    let cached_page = RefCell::new(None::<(String, url::Url, String)>);
+    let initial_page = app
+        .state::<AppState>()
+        .store_guard()
+        .tabs
+        .tabs
+        .iter()
+        .find(|tab| tab.id == id)
+        .and_then(|tab| page_site(&tab.url));
+    let cached_page = Rc::new(RefCell::new(initial_page));
+    let starting = cached_page.clone();
+    let mut token = 0;
+    view.add_NavigationStarting(
+        &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                let mut raw = PWSTR::null();
+                args.Uri(&mut raw)?;
+                let address = take_pwstr(raw);
+                let page = page_site(&address);
+                if page.is_some()
+                    || crate::core::urls::internal_path(&address).is_some()
+                    || address.starts_with("file:")
+                {
+                    *starting.borrow_mut() = page;
+                }
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
     let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         let mut kind = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
@@ -52,30 +81,16 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, id: u32) -> windows:
             _ => "other",
         };
         let state = app.state::<AppState>();
-        let mut source = cached_page.borrow_mut();
+        let source = cached_page.borrow();
+        let Some((page, site)) = source.as_ref() else {
+            return Ok(());
+        };
         let (mode, private) = {
             let store = state.store_guard();
             let Some(tab) = store.tabs.tabs.iter().find(|tab| tab.id == id) else {
                 return Ok(());
             };
-            if source
-                .as_ref()
-                .is_none_or(|(address, _, _)| address != &tab.url)
-            {
-                *source = url::Url::parse(&tab.url).ok().and_then(|page| {
-                    let site = protection::site_key(&page)?.to_owned();
-                    Some((tab.url.clone(), page, site))
-                });
-            }
-            let Some((_, _, site)) = source.as_ref() else {
-                return Ok(());
-            };
-            let mode = store
-                .settings
-                .protection_sites
-                .get(site)
-                .copied()
-                .unwrap_or(store.settings.protection_mode);
+            let mode = store.settings.protection_for(site);
             if mode == protection::Mode::Off {
                 return Ok(());
             }
@@ -86,7 +101,6 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, id: u32) -> windows:
         let target = take_pwstr(raw);
         request.Method(&mut raw)?;
         let method = take_pwstr(raw);
-        let (_, page, _) = source.as_ref().expect("checked page");
         if !url::Url::parse(&target)
             .is_ok_and(|url| protection::blocks(mode, page, &url, kind_name, &method))
         {
@@ -106,7 +120,6 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, id: u32) -> windows:
         }
         Ok(())
     }));
-    let mut token = 0;
     view.add_WebResourceRequested(&handler, &mut token)?;
     for pattern in [w!("http://*"), w!("https://*")] {
         let context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
@@ -140,30 +153,19 @@ unsafe fn apply_cosmetic(
     let mut raw = PWSTR::null();
     view.Source(&mut raw)?;
     let address = take_pwstr(raw);
-    {
-        let Ok(url) = url::Url::parse(&address) else {
-            return Ok(());
-        };
-        let Some(site) = protection::site_key(&url) else {
-            return Ok(());
-        };
-        let state = app.state::<AppState>();
-        let store = state.store_guard();
-        if !store.tabs.tabs.iter().any(|tab| tab.id == id)
-            || store
-                .settings
-                .protection_sites
-                .get(site)
-                .copied()
-                .unwrap_or(store.settings.protection_mode)
-                == protection::Mode::Off
-        {
-            return Ok(());
-        }
+    let Ok(url) = url::Url::parse(&address) else {
+        return Ok(());
+    };
+    let Some(site) = protection::site_key(&url).map(str::to_owned) else {
+        return Ok(());
+    };
+    if !cosmetic_enabled(app, id, &site) {
+        return Ok(());
     }
+    let app = app.clone();
     let target_view = view.clone();
     let callback = ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
-        if status.is_err() {
+        if status.is_err() || !cosmetic_enabled(&app, id, &site) {
             return Ok(());
         }
         let Ok((classes, ids)) = serde_json::from_str::<(Vec<String>, Vec<String>)>(&result) else {
@@ -198,4 +200,17 @@ unsafe fn apply_cosmetic(
         }
         return [[...classes], [...ids]];
     })()"#), &callback)
+}
+
+fn cosmetic_enabled(app: &AppHandle, id: u32, site: &str) -> bool {
+    let state = app.state::<AppState>();
+    let store = state.store_guard();
+    store.tabs.tabs.iter().any(|tab| tab.id == id)
+        && store.settings.protection_for(site) != protection::Mode::Off
+}
+
+fn page_site(address: &str) -> Option<(url::Url, String)> {
+    let url = url::Url::parse(address).ok()?;
+    let site = protection::site_key(&url)?.to_owned();
+    Some((url, site))
 }

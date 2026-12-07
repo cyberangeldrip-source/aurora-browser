@@ -1,4 +1,10 @@
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
+use serde_json::Value;
 use tauri::{AppHandle, Manager, Webview};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -13,6 +19,8 @@ pub struct Extension {
     name: String,
     pub enabled: bool,
     pub has_popup: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
 }
 
 fn is_runtime_extension(id: &str) -> bool {
@@ -36,6 +44,7 @@ unsafe fn describe(item: &ICoreWebView2BrowserExtension) -> windows::core::Resul
         name,
         enabled: enabled.as_bool(),
         has_popup: false,
+        icon: None,
     })
 }
 
@@ -87,6 +96,123 @@ pub enum Request {
     Install(std::path::PathBuf),
     Enable(String, bool),
     Remove(String),
+}
+
+pub async fn with_icons(view: Webview, mut records: Vec<Extension>) -> Vec<Extension> {
+    if records.is_empty() {
+        return records;
+    }
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    if view
+        .with_webview(move |platform| unsafe {
+            let profile = (|| {
+                let profile = platform
+                    .controller()
+                    .CoreWebView2()
+                    .ok()?
+                    .cast::<ICoreWebView2_13>()
+                    .ok()?
+                    .Profile()
+                    .ok()?;
+                let mut raw = PWSTR::null();
+                profile.ProfilePath(&mut raw).ok()?;
+                Some(PathBuf::from(take_pwstr(raw)))
+            })();
+            let _ = send.try_send(profile);
+        })
+        .is_err()
+    {
+        return records;
+    }
+    let Some(Some(profile)) = receive.recv().await else {
+        return records;
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let prefs = ["Secure Preferences", "Preferences"]
+            .into_iter()
+            .filter_map(|name| read_json(&profile.join(name), 8 * 1024 * 1024))
+            .collect::<Vec<_>>();
+        for extension in &mut records {
+            extension.icon = prefs.iter().find_map(|prefs| {
+                let path = prefs["extensions"]["settings"][&extension.id]["path"].as_str()?;
+                let path = Path::new(path);
+                let folder = if path.is_absolute() {
+                    path.to_owned()
+                } else {
+                    profile.join("Extensions").join(path)
+                };
+                original_icon(&folder)
+            });
+        }
+        records
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn read_bytes(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+fn read_json(path: &Path, limit: u64) -> Option<Value> {
+    serde_json::from_slice(&read_bytes(path, limit)?).ok()
+}
+
+fn original_icon(folder: &Path) -> Option<String> {
+    let folder = fs::canonicalize(folder).ok()?;
+    let manifest = read_json(&folder.join("manifest.json"), 1024 * 1024)?;
+    for fields in [
+        &manifest["action"]["default_icon"],
+        &manifest["browser_action"]["default_icon"],
+        &manifest["page_action"]["default_icon"],
+        &manifest["icons"],
+    ] {
+        let mut candidates = Vec::new();
+        if let Some(path) = fields.as_str() {
+            candidates.push((32, path));
+        }
+        if let Some(icons) = fields.as_object() {
+            candidates.extend(
+                icons
+                    .iter()
+                    .filter_map(|(size, path)| Some((size.parse::<u32>().ok()?, path.as_str()?))),
+            );
+            candidates.sort_unstable_by_key(|(size, _)| (*size < 32, size.abs_diff(32)));
+        }
+        if let Some(icon) = candidates
+            .into_iter()
+            .find_map(|(_, path)| icon_data(&folder, path))
+        {
+            return Some(icon);
+        }
+    }
+    None
+}
+
+fn icon_data(folder: &Path, path: &str) -> Option<String> {
+    let path = fs::canonicalize(folder.join(path)).ok()?;
+    if !path.starts_with(folder) {
+        return None;
+    }
+    let mime = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => return None,
+    };
+    Some(format!(
+        "data:{mime};base64,{}",
+        STANDARD.encode(read_bytes(&path, 256 * 1024)?)
+    ))
 }
 
 pub async fn request(view: Webview, request: Request) -> Result<Vec<Extension>, String> {

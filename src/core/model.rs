@@ -47,6 +47,19 @@ pub struct Settings {
     pub record_history: bool,
 }
 
+impl Settings {
+    pub fn protection_for(&self, site: &str) -> super::protection::Mode {
+        use super::protection::Mode;
+        if self.protection_mode == Mode::Off {
+            return Mode::Off;
+        }
+        self.protection_sites
+            .get(site)
+            .copied()
+            .unwrap_or(self.protection_mode)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {

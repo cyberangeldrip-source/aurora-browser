@@ -918,6 +918,8 @@ pub struct AppState {
     pub plugins: Mutex<PluginManager>,
     downloads: Mutex<Downloads>,
     protection: Mutex<Stats>,
+    #[cfg(windows)]
+    pub protection_reloads: Mutex<std::collections::HashSet<u32>>,
     pub session_token: String,
     pub ui_overlay: AtomicU32,
     pub media_fullscreen: AtomicU32,
@@ -991,6 +993,8 @@ impl AppState {
             plugins: Mutex::new(plugins),
             downloads: Mutex::new(downloads),
             protection: Mutex::new(protection),
+            #[cfg(windows)]
+            protection_reloads: Mutex::default(),
             session_token,
             ui_overlay: AtomicU32::new(0),
             media_fullscreen: AtomicU32::new(0),

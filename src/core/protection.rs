@@ -147,6 +147,11 @@ pub fn cosmetic_selectors(address: &str, classes: &[String], ids: &[String]) -> 
             r#"img[src*="/banners/"][src*="advertising"]"#.to_owned(),
             r#"object[data*="/banners/"][data*="advertising"]"#.to_owned(),
             r#"embed[src*="/banners/"][src*="advertising"]"#.to_owned(),
+            "[data-ad-carousel]".to_owned(),
+            r#"[data-testid="ad-carousel"]"#.to_owned(),
+            "ins.adsbygoogle".to_owned(),
+            "[data-ad-client][data-ad-slot]".to_owned(),
+            r#"iframe[id^="google_ads_iframe_"]"#.to_owned(),
         ]);
     }
     selectors
@@ -155,6 +160,47 @@ pub fn cosmetic_selectors(address: &str, classes: &[String], ids: &[String]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn habr_banner_selectors_apply_to_dynamic_placements_only_on_habr() {
+        let current_slider =
+            ".container-wrapper:has(> .container > .inner .banner > .inner > .advertising-info)";
+        for path in ["/ru/articles/", "/ru/articles/782708/"] {
+            let selectors = cosmetic_selectors(&format!("https://habr.com{path}"), &[], &[]);
+            assert!(selectors.iter().any(|selector| selector == current_slider));
+            assert!(selectors
+                .iter()
+                .any(|selector| selector == ".fixed-banner-wrapper"));
+            assert!(selectors
+                .iter()
+                .any(|selector| selector == ".tm-article-presenter__banner"));
+        }
+        assert!(!cosmetic_selectors("https://example.com/", &[], &[])
+            .iter()
+            .any(|selector| selector == ".fixed-banner-wrapper" || selector == current_slider));
+
+        let markup = scraper::Html::parse_fragment(
+            r#"
+            <div class="container-wrapper" id="sticker">
+              <div class="container"><div class="inner">
+                <div class="swiper"><div class="banner">
+                  <button class="advertising-button">Реклама</button>
+                  <div class="inner"><div class="advertising-info"></div></div>
+                </div></div>
+              </div></div>
+            </div>
+            <div class="container-wrapper" id="feed"><div class="container"><div class="inner">
+              <article>Статья</article>
+            </div></div></div>
+            "#,
+        );
+        let selector = scraper::Selector::parse(current_slider).unwrap();
+        let matches: Vec<_> = markup
+            .select(&selector)
+            .filter_map(|node| node.value().id())
+            .collect();
+        assert_eq!(matches, ["sticker"]);
+    }
 
     #[test]
     fn modes_respect_party_boundaries_and_block_only_matching_domains() {
