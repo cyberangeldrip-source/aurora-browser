@@ -1091,6 +1091,8 @@ function formatBytes(bytes) {
 function renderDownloadRows(items) {
   const list = $('download-rows');
   const known = new Map(Array.from(list.children, row => [Number(row.dataset.id), row]));
+  list.hidden = items.length === 0;
+  list.tabIndex = items.length ? 0 : -1;
   $('downloads-empty').hidden = items.length > 0;
   items.forEach((item, index) => {
     let row = known.get(item.id);
