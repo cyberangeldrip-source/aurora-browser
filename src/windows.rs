@@ -471,6 +471,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn download_drag_exposes_the_real_file_in_windows_shell_format() {
+        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+        use windows::Win32::System::Ole::{
+            OleInitialize, OleUninitialize, ReleaseStgMedium, CF_HDROP,
+        };
+        use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+        let path = std::env::temp_dir().join(format!("Aurora — тест {}.txt", std::process::id()));
+        std::fs::write(&path, b"drag fixture").unwrap();
+        let result = unsafe {
+            OleInitialize(None).unwrap();
+            let result = (|| {
+                let data = download_drag_data(&path)?;
+                let mut medium = data.GetData(&FORMATETC {
+                    cfFormat: CF_HDROP.0,
+                    ptd: std::ptr::null_mut(),
+                    dwAspect: DVASPECT_CONTENT.0,
+                    lindex: -1,
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                })?;
+                let drop = HDROP(medium.u.hGlobal.0);
+                let count = DragQueryFileW(drop, u32::MAX, None);
+                let mut name = vec![0; DragQueryFileW(drop, 0, None) as usize + 1];
+                let size = DragQueryFileW(drop, 0, Some(&mut name));
+                ReleaseStgMedium(&mut medium);
+                Ok::<_, windows::core::Error>((
+                    count,
+                    String::from_utf16_lossy(&name[..size as usize]),
+                ))
+            })();
+            OleUninitialize();
+            result
+        };
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(result.unwrap(), (1, path.to_string_lossy().into_owned()));
+    }
+
+    #[test]
     fn retry_source_is_a_page_and_not_the_original_download_url() {
         let url = |raw| url::Url::parse(raw).unwrap();
         assert!(download_source_page(
@@ -1090,6 +1128,47 @@ pub fn open_download(path: &std::path::Path) -> std::result::Result<(), String> 
     } else {
         Err("Windows не смогла открыть файл".into())
     }
+}
+
+pub fn drag_download(
+    window: &tauri::Window,
+    path: &std::path::Path,
+) -> std::result::Result<(), String> {
+    use windows::Win32::System::Ole::{
+        IDropSource, OleInitialize, OleUninitialize, DROPEFFECT_COPY,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, ReleaseCapture, VK_LBUTTON,
+    };
+    use windows::Win32::UI::Shell::SHDoDragDrop;
+
+    if !path.is_absolute() || !path.is_file() {
+        return Err("Файл загрузки недоступен".into());
+    }
+    let owner = window.hwnd().map_err(|error| error.to_string())?;
+    unsafe {
+        if GetAsyncKeyState(i32::from(VK_LBUTTON.0)) >= 0 {
+            return Ok(());
+        }
+        OleInitialize(None).map_err(|error| error.to_string())?;
+        let result = (|| {
+            let data = download_drag_data(path)?;
+            let _ = ReleaseCapture();
+            SHDoDragDrop(Some(owner), &data, None::<&IDropSource>, DROPEFFECT_COPY)
+        })();
+        OleUninitialize();
+        result
+            .map(|_| ())
+            .map_err(|error| format!("Не удалось перетащить файл: {error}"))
+    }
+}
+
+unsafe fn download_drag_data(
+    path: &std::path::Path,
+) -> windows::core::Result<windows::Win32::System::Com::IDataObject> {
+    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName};
+    let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
+    item.BindToHandler(None, &BHID_DataObject)
 }
 
 fn download_path(operation: &ICoreWebView2DownloadOperation) -> Option<std::path::PathBuf> {

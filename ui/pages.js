@@ -69,6 +69,29 @@ if (startSearch) {
 const shortcuts = document.querySelector('.shortcuts');
 if (shortcuts) {
   let bookmarkRequest = 0;
+  installReorder(shortcuts, {
+    axis: 'grid', handle: target => target.closest('.shortcut'),
+    move: async (row, target, after, keyboard) => {
+      const next = after ? target.nextElementSibling : target;
+      if (next === row) return;
+      const errorMessage = document.getElementById('favorite-order-error');
+      errorMessage.hidden = true;
+      let status;
+      try {
+        const response = await fetch('/do', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: document.body.dataset.token, action: 'move-bookmark', id: row.dataset.reorderId,
+            before: next ? Number(next.dataset.reorderId) : null })
+        });
+        status = response.status;
+        if (!response.ok) throw new Error();
+        if (keyboard) shortcuts.querySelector('[data-reorder-id="' + row.dataset.reorderId + '"]')?.focus();
+      } catch {
+        errorMessage.textContent = status ? `Не удалось сохранить порядок избранного (HTTP ${status}).` : 'Не удалось сохранить порядок избранного.';
+        errorMessage.hidden = false;
+      }
+    }
+  });
   document.addEventListener('aurora-bookmarks-changed', async () => {
     const request = ++bookmarkRequest;
     try {
@@ -77,7 +100,11 @@ if (shortcuts) {
       const template = document.createElement('template');
       template.innerHTML = await response.text();
       const updated = template.content.querySelector('.shortcuts');
-      if (updated && bookmarkRequest === request) shortcuts.replaceChildren(...updated.childNodes);
+      if (updated && bookmarkRequest === request) {
+        const focused = shortcuts.contains(document.activeElement) ? document.activeElement.dataset.reorderId : null;
+        shortcuts.replaceChildren(...updated.childNodes);
+        if (focused) shortcuts.querySelector('[data-reorder-id="' + focused + '"]')?.focus({ preventScroll: true });
+      }
     } catch (error) {
       console.warn('Не удалось обновить избранное', error);
     }

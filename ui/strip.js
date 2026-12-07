@@ -1104,17 +1104,16 @@ function renderDownloadRows(items) {
       meter.setAttribute('aria-label', 'Ход загрузки');
       meter.className = 'download-meter';
       const meta = toText('div', 'download-meta', '');
-      meta.append(toText('span', 'item-badge download-status', ''), toText('span', 'item-subtitle download-size', ''));
-      const glyph = toText('span', 'surface-symbol download-glyph', '');
-      glyph.append(icon('download'));
+      meta.append(toText('span', 'download-status', ''), toText('span', 'item-subtitle download-size', ''));
       text.append(toText('strong', 'item-title', ''), meta, meter, toText('p', 'download-error', ''));
-      row.append(glyph, text, toText('div', 'download-actions', ''));
+      row.append(text, toText('div', 'download-actions', ''));
     }
     known.delete(item.id);
     const title = row.querySelector('.item-title');
     title.textContent = title.title = item.name;
     const status = downloadLabels[item.status] ?? item.status;
     row.dataset.status = item.status;
+    row.classList.toggle('download-draggable', isWindows && item.status === 'complete');
     row.querySelector('.download-status').textContent = status;
     const size = item.total > 0 && item.status !== 'complete'
       ? formatBytes(item.received) + ' из ' + formatBytes(item.total)
@@ -1162,6 +1161,23 @@ function renderDownloadRows(items) {
   });
   for (const row of known.values()) row.remove();
 }
+
+let downloadDrag;
+$('download-rows').addEventListener('pointerdown', e => {
+  if (!e.isPrimary || e.button !== 0 || e.target.closest('button')) return;
+  const row = e.target.closest('.download-draggable');
+  if (row) downloadDrag = { pointer: e.pointerId, id: Number(row.dataset.id), x: e.clientX, y: e.clientY };
+});
+window.addEventListener('pointermove', e => {
+  const drag = downloadDrag;
+  if (drag?.pointer !== e.pointerId) return;
+  if (!(e.buttons & 1) || downloads.hidden) { downloadDrag = undefined; return; }
+  if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
+  downloadDrag = undefined;
+  e.preventDefault();
+  run('download_action', { id: drag.id, action: 'drag' });
+});
+for (const type of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(type, () => { downloadDrag = undefined; });
 
 async function refreshDownloads() {
   clearTimeout(downloadTimer);
@@ -1948,12 +1964,10 @@ function renderBookmarks() {
         await run('remove_bookmark_by_id', { id: b.id });
       }
     }, 'Удалить закладку');
-    row.dataset.bookmarkId = b.id;
+    row.dataset.bookmarkId = row.dataset.reorderId = b.id;
     const grip = button('Переместить закладку', 'grip', 'icon-button bookmark-grip', () => {});
-    grip.draggable = !query && scope === 'all';
-    grip.disabled = !grip.draggable;
     grip.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
-    grip.title = grip.draggable ? 'Переместить закладку (Alt+↑ / Alt+↓)' : 'Очистите фильтр, чтобы изменить порядок';
+    grip.title = 'Перетащите, чтобы изменить порядок (Alt+↑ / Alt+↓)';
     row.prepend(grip);
     if (b.on_bar !== false) row.lastElementChild.before(toText('span', 'item-badge', 'На панели'));
     const edit = button('Изменить закладку', 'edit', 'icon-button', () => openBookmarkEditor(b));
@@ -1980,59 +1994,18 @@ $('bookmark-add-current').addEventListener('click', async () => {
   updateBookmarkAdd();
 });
 
-const bookmarkList = $('bookmarks');
-let draggingBookmark;
-let bookmarkDrop;
-function showBookmarkDrop(row, after) {
-  bookmarkDrop?.row.classList.remove('drop-after', 'drop-before');
-  bookmarkDrop = row ? { row, after } : undefined;
-  row?.classList.add(after ? 'drop-after' : 'drop-before');
-}
-async function moveBookmark(id, before) {
-  if (await run('move_bookmark', { id: Number(id), before: before ? Number(before) : null })) {
+async function moveBookmark(id, before, bar = false) {
+  if (await run('move_bookmark', { id, before: before ?? null, bar })) {
     await resync();
   }
 }
-bookmarkList.addEventListener('dragstart', e => {
-  const grip = e.target.closest('.bookmark-grip');
-  if (!grip) return;
-  draggingBookmark = grip.closest('.item').dataset.bookmarkId;
-  e.dataTransfer.effectAllowed = 'move';
-  e.dataTransfer.setData('text/plain', '');
-});
-bookmarkList.addEventListener('dragover', e => {
-  const row = e.target.closest('[data-bookmark-id]');
-  if (!draggingBookmark || !row) return;
-  e.preventDefault();
-  e.dataTransfer.dropEffect = 'move';
-  const bounds = row.getBoundingClientRect();
-  showBookmarkDrop(row, e.clientY >= bounds.top + bounds.height / 2);
-});
-bookmarkList.addEventListener('dragleave', e => {
-  if (!(e.relatedTarget instanceof Node) || !bookmarkList.contains(e.relatedTarget)) showBookmarkDrop();
-});
-bookmarkList.addEventListener('dragend', () => {
-  draggingBookmark = undefined;
-  showBookmarkDrop();
-});
-bookmarkList.addEventListener('drop', e => {
-  if (!draggingBookmark || !bookmarkDrop) return;
-  e.preventDefault();
-  const { row, after } = bookmarkDrop;
-  const target = after ? row.nextElementSibling : row;
-  moveBookmark(draggingBookmark, target?.dataset.bookmarkId);
-  draggingBookmark = undefined;
-  showBookmarkDrop();
-});
-bookmarkList.addEventListener('keydown', e => {
-  const row = e.target.closest('.bookmark-grip')?.closest('.item');
-  if (!row || !e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
-  const destination = e.key === 'ArrowUp' ? row.previousElementSibling : row.nextElementSibling;
-  if (!destination) return;
-  e.preventDefault();
-  e.stopPropagation();
-  const target = e.key === 'ArrowUp' ? destination : destination.nextElementSibling;
-  moveBookmark(row.dataset.bookmarkId, target?.dataset.bookmarkId);
+installReorder($('bookmarks'), {
+  axis: 'y', viewport: $('panel-body'), handle: target => target.closest('.bookmark-grip'),
+  move: (row, target, after) => {
+    const id = Number(row.dataset.reorderId);
+    const index = state.bookmarks.findIndex(item => item.id === Number(target.dataset.reorderId));
+    if (index >= 0) moveBookmark(id, state.bookmarks[index + Number(after)]?.id);
+  }
 });
 
 let editingBookmark;
@@ -2182,7 +2155,10 @@ function renderBookmarkStrip() {
     if (item.on_bar === false) continue;
     const name = item.folder?.[0];
     if (!name) {
-      children.append(bookmarkButton(item));
+      const chip = bookmarkButton(item);
+      chip.dataset.reorderId = item.id;
+      chip.setAttribute('aria-keyshortcuts', 'Alt+ArrowLeft Alt+ArrowRight');
+      children.append(chip);
       continue;
     }
     if (folders.has(name)) {
@@ -2204,12 +2180,24 @@ function renderBookmarkStrip() {
       setLayer();
     });
     folder.setAttribute('aria-expanded', 'false');
+    folder.dataset.reorderId = item.id;
+    folder.setAttribute('aria-keyshortcuts', 'Alt+ArrowLeft Alt+ArrowRight');
     folder.setAttribute('aria-controls', 'bookmark-menu');
     folder.append(toText('span', 'bookmark-label', name));
     children.append(folder);
   }
   $('bookmark-strip').replaceChildren(children);
 }
+installReorder($('bookmark-strip'), {
+  axis: 'x', handle: target => target.closest('.bookmark-chip'),
+  move: async (row, target, after, keyboard) => {
+    const id = Number(row.dataset.reorderId);
+    const next = after ? target.nextElementSibling : target;
+    if (next === row) return;
+    await moveBookmark(id, next ? Number(next.dataset.reorderId) : null, true);
+    if (keyboard) $('bookmark-strip').querySelector('[data-reorder-id="' + id + '"]')?.focus();
+  }
+});
 $('bookmark-library').addEventListener('click', () => openPanel('bookmarks'));
 $('bookmark-strip').addEventListener('scroll', () => {
   if (!bookmarkAnchor) return;

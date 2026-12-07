@@ -619,17 +619,26 @@ pub fn edit_bookmark(
 }
 
 #[tauri::command]
-pub fn move_bookmark(app: AppHandle, id: u64, before: Option<u64>) -> bool {
+pub fn move_bookmark(app: AppHandle, id: u64, before: Option<u64>, bar: Option<bool>) -> bool {
+    reorder_bookmark(&app, id, before, bar.unwrap_or(false))
+}
+
+pub(crate) fn reorder_bookmark(app: &AppHandle, id: u64, before: Option<u64>, bar: bool) -> bool {
     let state = app.state::<AppState>();
     {
         let mut store = state.store_guard();
-        if !store.move_bookmark(id, before) {
+        let changed = if bar {
+            store.move_bookmark_bar(id, before)
+        } else {
+            store.move_bookmark(id, before)
+        };
+        if !changed {
             return false;
         }
         state.save_bookmarks(&store);
     }
-    browser::sync(&app);
-    browser::refresh_home(&app);
+    browser::sync(app);
+    browser::refresh_home(app);
     true
 }
 
@@ -865,6 +874,11 @@ pub async fn download_action(app: AppHandle, id: u64, action: String) -> Result<
         #[cfg(windows)]
         if action == "open" && item.status == Status::Complete {
             return crate::windows::open_download(&item.path);
+        }
+        #[cfg(windows)]
+        if action == "drag" && item.status == Status::Complete {
+            let window = app.get_window("main").ok_or("Окно Aurora закрыто")?;
+            return crate::windows::drag_download(&window, &item.path);
         }
         if action == "folder" {
             #[cfg(windows)]

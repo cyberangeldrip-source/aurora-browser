@@ -42,7 +42,7 @@ fn json(status: StatusCode, value: serde_json::Value) -> Response<Vec<u8>> {
 pub fn handle(app: &AppHandle, webview: &str, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let path = request.uri().path().trim_matches('/');
     if path == "do" {
-        return action(app, &request);
+        return action(app, webview, &request);
     }
     if request.method() != Method::GET {
         return json(
@@ -164,6 +164,10 @@ pub fn handle(app: &AppHandle, webview: &str, request: Request<Vec<u8>>) -> Resp
         "res/pages.js" => asset(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/pages.js"),
+        ),
+        "res/reorder.js" => asset(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/reorder.js"),
         ),
         "res/wallpaper.js" => asset(
             "text/javascript; charset=utf-8",
@@ -313,7 +317,7 @@ impl HistoryPeriod {
     }
 }
 
-fn action(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+fn action(app: &AppHandle, webview: &str, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     if request.method() != Method::POST || request.body().len() > 1024 {
         return json(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -326,6 +330,7 @@ fn action(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
         token: String,
         action: String,
         id: Option<String>,
+        before: Option<u64>,
         #[serde(default)]
         period: HistoryPeriod,
     }
@@ -335,6 +340,36 @@ fn action(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let state = app.state::<AppState>();
     if action.token != state.session_token {
         return json(StatusCode::FORBIDDEN, serde_json::json!({ "ok": false }));
+    }
+    if action.action == "move-bookmark" {
+        let mut store = state.store_guard();
+        let allowed = store.active().is_some_and(|tab| {
+            tab.label == webview
+                && !tab.private
+                && matches!(
+                    crate::core::urls::internal_path(&tab.url).as_deref(),
+                    Some("" | "home")
+                )
+        });
+        if !allowed {
+            return json(StatusCode::FORBIDDEN, serde_json::json!({ "ok": false }));
+        }
+        let Some(id) = action.id.and_then(|id| id.parse().ok()) else {
+            return json(StatusCode::BAD_REQUEST, serde_json::json!({ "ok": false }));
+        };
+        let changed = store.move_favorite(id, action.before);
+        if changed {
+            state.save_bookmarks(&store);
+        }
+        drop(store);
+        if changed {
+            crate::browser::sync(app);
+            crate::browser::refresh_home(app);
+        }
+        return json(
+            StatusCode::OK,
+            serde_json::json!({ "ok": true, "changed": changed }),
+        );
     }
     let mut store = state.store_guard();
     match action.action.as_str() {

@@ -714,6 +714,62 @@ impl Store {
         move_before(&mut self.bookmarks, id, before, |item| item.id)
     }
 
+    pub fn move_favorite(&mut self, id: u64, before: Option<u64>) -> bool {
+        let visible: Vec<_> = self
+            .bookmarks
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.is_on_bar())
+            .take(12)
+            .collect();
+        if !visible.iter().any(|(_, item)| item.id == id)
+            || before.is_some_and(|id| !visible.iter().any(|(_, item)| item.id == id))
+        {
+            return false;
+        }
+        let before = before.or_else(|| {
+            self.bookmarks
+                .get(visible.last()?.0 + 1)
+                .map(|item| item.id)
+        });
+        self.move_bookmark(id, before)
+    }
+
+    pub fn move_bookmark_bar(&mut self, id: u64, before: Option<u64>) -> bool {
+        let Some(source) = self
+            .bookmarks
+            .iter()
+            .find(|item| item.id == id && item.is_on_bar())
+        else {
+            return false;
+        };
+        let folder = source.folder.first().cloned();
+        let belongs = |item: &Bookmark| {
+            item.is_on_bar()
+                && (item.id == id
+                    || folder
+                        .as_ref()
+                        .is_some_and(|name| item.folder.first() == Some(name)))
+        };
+        if before.is_some_and(|id| {
+            !self
+                .bookmarks
+                .iter()
+                .any(|item| item.id == id && item.is_on_bar() && !belongs(item))
+        }) {
+            return false;
+        }
+        let moved: Vec<_> = self
+            .bookmarks
+            .extract_if(.., |item| belongs(item))
+            .collect();
+        let index = before
+            .and_then(|id| self.bookmarks.iter().position(|item| item.id == id))
+            .unwrap_or(self.bookmarks.len());
+        self.bookmarks.splice(index..index, moved);
+        true
+    }
+
     pub fn allocate_tab(&mut self, url: String) -> Tab {
         while self.next_tab_id == u32::MAX
             || self
@@ -1271,6 +1327,40 @@ mod tests {
         assert_eq!(bookmark.url, "https://example.org/");
         assert_eq!(bookmark.title, "New name");
         assert_eq!(bookmark.folder, folder);
+    }
+
+    #[test]
+    fn toolbar_reorder_moves_a_folder_as_one_item_and_retains_legacy_bookmarks() {
+        let mut store =
+            Store::load(&test_path("toolbar-reorder"), Vec::new(), &mut Vec::new()).unwrap();
+        store.replace_bookmarks(Vec::new());
+        for (host, folder) in [("a", "Work"), ("b", ""), ("c", "Work"), ("d", "Work")] {
+            store.add_bookmark_in(
+                format!("https://{host}.example/"),
+                host,
+                (!folder.is_empty())
+                    .then(|| folder.to_owned())
+                    .into_iter()
+                    .collect(),
+            );
+        }
+        store.bookmarks[0].on_bar = None;
+        store.bookmarks[3].on_bar = Some(false);
+        let a = store.bookmarks[0].id;
+        let b = store.bookmarks[1].id;
+        let c = store.bookmarks[2].id;
+        let d = store.bookmarks[3].id;
+        assert!(!store.move_bookmark_bar(a, Some(c)));
+        assert!(!store.move_bookmark_bar(a, Some(d)));
+        assert!(store.move_bookmark_bar(a, None));
+        assert_eq!(
+            store
+                .bookmarks
+                .iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            [b, d, a, c]
+        );
     }
 
     #[test]

@@ -53,6 +53,7 @@ html[data-theme="light"]{{background:#edf0ff;color-scheme:light}}
 <link rel="icon" href="{base}/favicon">
 <link rel="stylesheet" href="{base}/res/content.css">
 <link rel="stylesheet" href="{base}/res/tooltip.css">
+<script defer src="{base}/res/reorder.js"></script>
 <script defer src="{base}/res/pages.js"></script>
 <script defer src="{base}/res/tooltip.js"></script>
 </head>
@@ -76,7 +77,7 @@ html[data-theme="light"]{{background:#edf0ff;color-scheme:light}}
             String::new()
         },
         title = esc(title),
-        token = if page == "history-page" {
+        token = if page == "history-page" || (page == "home-page" && !data.private) {
             esc(data.token)
         } else {
             String::new()
@@ -111,7 +112,7 @@ fn home(data: &PageData<'_>) -> String {
     let cards: String = data.bookmarks.iter().filter_map(|bookmark| {
         let url = urls::bookmark_url(&bookmark.url)?;
         Some(format!(
-            r#"<a class="shortcut" href="{href}" title="{label}"><span class="site-tile"><img src="{base}/res/favorite/{id}" alt="" width="24" height="24" decoding="async"></span><span>{label}</span></a>"#,
+            r#"<a class="shortcut" href="{href}" title="{label}" draggable="false" data-reorder-id="{id}" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"><span class="site-tile"><img src="{base}/res/favorite/{id}" alt="" width="24" height="24" decoding="async" draggable="false"></span><span>{label}</span></a>"#,
             href = esc(&url),
             label = esc(&bookmark.title),
             base = urls::url_base(),
@@ -128,6 +129,7 @@ fn home(data: &PageData<'_>) -> String {
   <section class="favorites" aria-label="Избранное">
     <div class="section-head"><h2>Избранное</h2><a href="{base}/history">История {ARROW_ICON}</a></div>
     <div class="shortcuts">{cards}{empty}</div>
+    <p id="favorite-order-error" class="muted" role="status" hidden>Не удалось сохранить порядок избранного.</p>
   </section>
   <section class="protection-stats" aria-labelledby="protection-title" {stats_hidden}>
     <header>

@@ -1,6 +1,6 @@
 [package]
 name = "aurora-browser"
-version = "1.14.1"
+version = "1.14.2"
 description = "Aurora — быстрый стеклянный браузер с Rust-ядром"
 authors = ["Aurora Browser"]
 license = "MIT"
@@ -29,7 +29,7 @@ adblock = { version = "0.13.6", default-features = false, features = ["embedded-
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 winreg = "0.56"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
