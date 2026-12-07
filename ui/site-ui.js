@@ -256,7 +256,7 @@ async function openSiteControls() {
     const options = [['ask', 'Спрашивать'], ['allow', 'Разрешать'], ['block', 'Блокировать']];
     for (const [kind, label, choice] of result.values) {
       if (choice === 'ask' && !['notifications', 'camera', 'microphone', 'location', 'clipboard', 'downloads'].includes(kind)) continue;
-      const row = toText('label', 'site-control-row', label);
+      const row = toText('label', 'site-control-row', '');
       const select = document.createElement('select');
       for (const [value, name] of options) select.add(new Option(name, value));
       select.value = choice;
@@ -275,7 +275,7 @@ async function openSiteControls() {
           select.disabled = false;
         }
       });
-      row.append(select);
+      row.append(toText('span', '', label), select);
       rows.append(row);
     }
   } catch (error) {

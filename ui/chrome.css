@@ -394,7 +394,8 @@ body.tab-dragging, body.tab-dragging #chrome * { cursor: grabbing !important; }
 #tab-bar-context.toolbar-context { --menu-top: calc(var(--tabs-h) + var(--tools-h) - 3px); }
 :is(#tab-context, #tab-bar-context, #address-context) > .glass-optics { clip-path: inset(max(0px, var(--strip-h) - var(--menu-top)) 0 0); }
 #address-context, #site-controls { --menu-top: calc(var(--tabs-h) + var(--tools-h) - 3px); }
-#page-context, #site-controls { width: min(315px, calc(100vw - 16px)); }
+#page-context { width: min(315px, calc(100vw - 16px)); }
+#site-controls { width: min(350px, calc(100vw - 16px)); }
 #page-context .menu-items > button[aria-haspopup] svg:last-child { margin-inline-start: auto; }
 #site-controls:not([hidden]), #site-controls.glass-leaving[hidden] {
   display: flex !important; flex-direction: column; max-height: calc(100dvh - var(--menu-top) - 9px);
