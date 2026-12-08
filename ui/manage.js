@@ -309,6 +309,7 @@ async function installFromStore(input, tab) {
   storeInstalling = true;
   const address = state.currentUrl;
   const samePage = () => !tab || (state.activeTabId === tab && state.currentUrl === address && !state.private);
+  let openedFromPage = false;
   try {
     if (tab) toast('Проверяем подпись и разрешения расширения…');
     const record = await run('inspect_store_extension', { input });
@@ -318,7 +319,17 @@ async function installFromStore(input, tab) {
     if (samePage() && !confirmDialog.open) {
       confirmDialog.setAttribute('data-store-install', '');
       try {
-        accepted = await confirmAction('Добавить расширение?', record.name + ' · ' + record.version + '\n\n' + permissions, 'Добавить');
+        const answer = confirmAction('Добавить расширение?', record.name + ' · ' + record.version + '\n\n' + permissions, 'Добавить');
+        if (tab) {
+          openedFromPage = true;
+          await Promise.resolve();
+          await syncOverlay();
+          if (confirmDialog.open && samePage()) {
+            await run('focus_chrome');
+            if (confirmDialog.open) confirmDialog.querySelector('[autofocus]').focus({ preventScroll: true });
+          }
+        }
+        accepted = await answer;
       } finally {
         confirmDialog.removeAttribute('data-store-install');
       }
@@ -332,6 +343,7 @@ async function installFromStore(input, tab) {
     }
   } finally {
     storeInstalling = false;
+    if (openedFromPage && samePage()) run('activate_tab', { id: tab });
   }
 }
 submitForm($('extension-store'), () => installFromStore($('extension-store-input').value));
