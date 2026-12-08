@@ -14,12 +14,14 @@ const liquidGlass = (() => {
     varying vec2 uv;
     uniform sampler2D source;
     uniform vec2 footprint;
+    uniform vec4 area;
     void main() {
       vec3 sum = vec3(0.0);
+      vec2 center = area.xy + uv * area.zw;
       for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 4; x++) {
           vec2 offset = (vec2(float(x), float(y)) - 1.5) * 0.25 * footprint;
-          sum += texture2D(source, uv + offset).rgb;
+          sum += texture2D(source, center + offset).rgb;
         }
       }
       gl_FragColor = vec4(sum * 0.0625, 1.0);
@@ -48,39 +50,35 @@ const liquidGlass = (() => {
     uniform sampler2D softScene;
     uniform vec2 viewport;
     uniform vec4 bounds;
+    uniform vec4 blurBounds;
     uniform vec4 surface;
     uniform vec4 material;
     uniform vec2 pointer;
     uniform float radius;
 
+    ${glassProfile}
+
     vec2 sceneUV(vec2 point) { return vec2(point.x / viewport.x, 1.0 - point.y / viewport.y); }
 
     vec3 sampleScene(vec2 point) { return texture2D(scene, sceneUV(point)).rgb; }
+    vec3 sampleSoft(vec2 point) {
+      vec2 local = (point - blurBounds.xy) / blurBounds.zw;
+      return texture2D(softScene, vec2(local.x, 1.0 - local.y)).rgb;
+    }
     float luminance(vec3 color) { return dot(color, vec3(0.2126, 0.7152, 0.0722)); }
 
-    // Signed distance to a rounded rectangle and its outward normal.
-    vec3 contour(vec2 point, vec2 size) {
-      vec2 centered = point - size * 0.5;
-      vec2 q = abs(centered) - (size * 0.5 - radius);
-      vec2 corner = max(q, vec2(0.0));
-      float d = length(corner) + min(max(q.x, q.y), 0.0) - radius;
-      vec2 side = q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-      vec2 normal = max(q.x, q.y) > 0.0 ? normalize(corner) : side;
-      return vec3(normal * sign(centered), d);
-    }
-
     vec3 classicGlass(vec2 point, vec2 center, vec3 soft) {
-      if (material.z > 0.5) return soft;
-      vec3 edge = contour(point, surface.zw);
+      vec3 edge = glassContour(point, surface.zw, radius);
       float lower = smoothstep(0.24, 0.89, edge.y)
                   * smoothstep(surface.w * 0.47, surface.w * 0.85, point.y);
-      float lens = (1.0 - smoothstep(0.0, min(21.0, radius), -edge.z)) * lower;
+      float lens = (1.0 - smoothstep(0.0, clamp(radius, 1.0, 21.0), -edge.z)) * lower;
       if (lens < 0.01) return soft;
       vec2 pointR = center + edge.xy * (4.0 + 16.0 * lens * lens);
       vec2 neighbor = edge.xy * 3.5;
       vec2 red = pointR + edge.xy * (lens * 8.0);
       vec2 blue = pointR - edge.xy * (lens * 7.0);
       vec3 direct = vec3(sampleScene(red).r, sampleScene(pointR).g, sampleScene(blue).b);
+      if (material.z > 0.5) return mix(soft, direct, lens * 0.94);
       vec3 positive = vec3(sampleScene(red + neighbor).r, sampleScene(pointR + neighbor).g, sampleScene(blue + neighbor).b);
       vec3 negative = vec3(sampleScene(red - neighbor).r, sampleScene(pointR - neighbor).g, sampleScene(blue - neighbor).b);
       vec3 transmitted = direct * 0.5 + (positive + negative) * 0.25;
@@ -88,54 +86,40 @@ const liquidGlass = (() => {
     }
 
     vec3 opticalGlass(vec2 point, vec2 center, vec3 soft) {
-      vec3 edge = contour(point, surface.zw);
+      vec3 edge = glassContour(point, surface.zw, radius);
       float depth = -edge.z;
       float coverage = smoothstep(-0.65, 0.65, depth);
       if (coverage <= 0.0) return soft;
 
-      // The pane is flat at the center. A smooth bevel steepens toward all four edges.
-      float bevel = clamp(min(surface.z, surface.w) * 0.18, 8.0, 25.0);
-      float slope = 1.0 - smoothstep(0.0, bevel, depth);
-      float facing = sqrt(1.0 - pow(slope * 0.97, 2.0));
-      vec3 normal = vec3(edge.xy * slope * 0.97, facing);
-      vec3 ray = refract(vec3(0.0, 0.0, -1.0), normal, 1.0 / 1.49);
-      vec2 shift = -ray.xy * ((10.0 + bevel) / max(0.35, -ray.z));
-
       float tint = material.x;
       float light = material.y;
-      vec3 substrate = mix(vec3(0.044, 0.059, 0.105), vec3(0.976, 0.981, 1.0), light);
-      float bodyTint = clamp(0.41 + tint * 0.82
-          + mix(luminance(soft), 1.0 - luminance(soft), light) * 0.19
-          + material.z * 0.04 - material.w * 0.07, 0.33, 0.92);
+      vec3 substrate = mix(vec3(0.073, 0.091, 0.145), vec3(0.976, 0.981, 1.0), light);
+      float contrast = mix(luminance(soft), 1.0 - luminance(soft), light);
+      float adaptive = smoothstep(0.14, 0.83, contrast) * (0.30 + material.z * 0.10);
+      float bodyTint = clamp(tint * (1.60 - material.w * 0.22)
+          + smoothstep(0.0, 0.16, tint) * adaptive, 0.0, 0.94);
       vec3 color = mix(soft, substrate, bodyTint);
 
+      float slope;
+      vec3 bevel = glassBevel(edge, surface.zw, slope);
       if (slope > 0.01) {
-        vec2 lensPoint = center + shift;
+        vec2 lensPoint = center + bevel.xy;
         vec2 separation = edge.xy * (0.95 * slope * slope);
         vec3 transmitted = vec3(sampleScene(lensPoint + separation).r,
                                 sampleScene(lensPoint).g,
                                 sampleScene(lensPoint - separation).b);
-        vec3 scatter = texture2D(softScene, sceneUV(lensPoint)).rgb;
+        vec3 scatter = sampleSoft(lensPoint);
         float detail = slope * (0.30 + 0.34 * slope) * (1.0 - tint * 0.6);
         vec3 lens = mix(mix(scatter, transmitted, detail), substrate,
-                        max(0.18, bodyTint - 0.38 * slope));
+                        bodyTint * (1.0 - 0.54 * slope));
         color = mix(color, lens, slope);
 
         vec3 reflected = sampleScene(center + edge.xy * (3.0 + 8.0 * slope));
-        float fresnel = 0.04 + 0.96 * pow(1.0 - facing, 3.0);
+        float fresnel = 0.04 + 0.96 * pow(1.0 - bevel.z, 3.0);
         color = mix(color, reflected, fresnel * (0.34 - light * 0.13) * slope);
-
-        float upper = pow(max(0.0, dot(edge.xy, normalize(vec2(-0.58, -0.81)))), 2.6);
-        float lower = pow(max(0.0, dot(edge.xy, normalize(vec2(0.66, 0.75)))), 3.7);
-        float stroke = 1.0 - smoothstep(0.45, 1.9, depth);
-        float innerRim = (depth - 2.5) / 2.8;
-        float bevelLight = exp(-innerRim * innerRim);
         float interaction = exp(-length(center - pointer) / 105.0);
         float brightness = 0.64 + 0.36 * luminance(reflected);
-        color *= 1.0 - (0.045 + 0.12 * lower) * bevelLight;
-        color = mix(color, vec3(0.77, 0.90, 1.0), brightness * upper * bevelLight * 0.17);
-        color = mix(color, vec3(0.94, 0.97, 1.0),
-                    stroke * (0.13 + 0.53 * upper + 0.19 * lower + 0.22 * interaction));
+        color = lightGlassEdge(color, edge, interaction, brightness);
       }
 
       return mix(soft, color, coverage);
@@ -144,7 +128,7 @@ const liquidGlass = (() => {
     void main() {
       vec2 center = bounds.xy + vec2(uv.x, 1.0 - uv.y) * bounds.zw;
       vec2 point = center - surface.xy;
-      vec3 soft = texture2D(softScene, sceneUV(center)).rgb;
+      vec3 soft = sampleSoft(center);
       vec3 color = material.x < 0.0 ? classicGlass(point, center, soft) : opticalGlass(point, center, soft);
       // Dither the final 8-bit conversion without introducing visible stripes.
       float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -153,11 +137,17 @@ const liquidGlass = (() => {
   `;
 
   let renderer;
+  let warmTask;
   let owner;
   let key;
   let frame;
   let cache;
   let request;
+  let source;
+  let dirty = false;
+  let captureTimer;
+  let lastCapture = -Infinity;
+  let opening;
   let motion;
   let closing;
   let idleTimer;
@@ -167,13 +157,18 @@ const liquidGlass = (() => {
   const resize = new ResizeObserver(() => queueDraw());
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const animated = () => !document.documentElement.classList.contains('no-motion') && !reducedMotion.matches;
-  const closed = { transform: 'translateY(-6px) scale(.962, .94)', opacity: 0 };
+  const closed = { transform: 'translateY(-5px) scale(.98, .97)', opacity: 0 };
+  const closedPane = { transform: 'translateY(8px) scale(.992)', opacity: 0 };
   const opened = { transform: 'none', opacity: 1 };
   const ease = 'cubic-bezier(.18,.82,.24,1)';
 
   document.addEventListener('pointermove', event => {
     if (!owner || !frame || !animated() || document.documentElement.classList.contains('classic-glass')) return;
-    const next = event.pointerType !== 'touch' && owner.contains(event.target) ? [event.clientX, event.clientY] : null;
+    if (event.pointerType === 'touch') return;
+    const box = owner.getBoundingClientRect();
+    const edge = Math.min(event.clientX - box.left, box.right - event.clientX,
+      event.clientY - box.top, box.bottom - event.clientY);
+    const next = edge >= 0 && edge < 45 && owner.contains(event.target) ? [event.clientX, event.clientY] : null;
     if (!highlight && !next) return;
     highlight = next;
     queueDraw();
@@ -203,7 +198,6 @@ const liquidGlass = (() => {
     canvas.addEventListener('webglcontextlost', () => {
       if (renderer?.canvas !== canvas) return;
       owner?.classList.remove('glass-ready');
-      owner?.closest('#panel-overlay')?.classList.remove('glass-scene-ready');
       canvas.remove();
       renderer = undefined;
     });
@@ -258,9 +252,9 @@ const liquidGlass = (() => {
       gl.bindTexture(gl.TEXTURE_2D, item);
     }
 
-    const prefilterProgram = program(prefilter, ['source', 'footprint']);
+    const prefilterProgram = program(prefilter, ['source', 'footprint', 'area']);
     const blurProgram = program(gaussian, ['source', 'texel', 'centerWeight', 'taps[0]']);
-    const glassProgram = program(glass, ['scene', 'softScene', 'viewport', 'bounds', 'surface', 'material', 'pointer', 'radius']);
+    const glassProgram = program(glass, ['scene', 'softScene', 'viewport', 'bounds', 'blurBounds', 'surface', 'material', 'pointer', 'radius']);
     const buffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -274,6 +268,7 @@ const liquidGlass = (() => {
     let uploaded;
     let blurred;
     let previousBlur;
+    let region;
     let width;
     let height;
 
@@ -316,7 +311,7 @@ const liquidGlass = (() => {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    function soften(sample, blur) {
+    function soften(sample, blur, rect) {
       if (uploaded !== sample) {
         useTexture(0, original);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
@@ -324,12 +319,22 @@ const liquidGlass = (() => {
         uploaded = sample;
         blurred = null;
       }
-      if (blurred === sample && previousBlur === blur) return true;
-      let scale = Math.min(.8, 960 / Math.max(sample.width, sample.height));
+      if (blur === 0) return [0, 0, sample.width, sample.height];
+      const pad = Math.ceil(blur * 2.7 + 38);
+      const snap = 16;
+      const x = Math.max(0, Math.floor((rect.left - pad) / snap) * snap);
+      const y = Math.max(0, Math.floor((rect.top - sample.top - pad) / snap) * snap);
+      const right = Math.min(sample.width, Math.ceil((rect.left + rect.width + pad) / snap) * snap);
+      const bottom = Math.min(sample.height, Math.ceil((rect.top - sample.top + rect.height + pad) / snap) * snap);
+      const crop = [x, y, Math.max(1, right - x), Math.max(1, bottom - y)];
+      if (blurred === sample && previousBlur === blur && region.every((value, i) => value === crop[i])) return region;
+      const [, , cropWidth, cropHeight] = crop;
+      let scale = blur <= 2 ? Math.min(1, 1500 / Math.max(cropWidth, cropHeight))
+        : Math.min(.72, 760 / Math.max(cropWidth, cropHeight));
       const sigma = blur * .82;
       while (scale * sigma > 6.5) scale *= .5;
-      const w = Math.max(1, Math.round(sample.width * scale));
-      const h = Math.max(1, Math.round(sample.height * scale));
+      const w = Math.max(1, Math.round(cropWidth * scale));
+      const h = Math.max(1, Math.round(cropHeight * scale));
       if (w !== width || h !== height) {
         if (!allocateTargets(w, h)) return false;
         width = w;
@@ -340,20 +345,24 @@ const liquidGlass = (() => {
       gl.viewport(0, 0, width, height);
       gl.bindFramebuffer(gl.FRAMEBUFFER, vertical.fbo);
       useTexture(0, original);
-      gl.uniform2f(uniforms.footprint, 1 / width, 1 / height);
+      gl.uniform2f(uniforms.footprint, cropWidth / (width * sample.width), cropHeight / (height * sample.height));
+      gl.uniform4f(uniforms.area, x / sample.width, 1 - bottom / sample.height,
+        cropWidth / sample.width, cropHeight / sample.height);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gaussianPass(vertical.textureId, horizontal, 1 / width, 0, sigma * width / sample.width);
-      gaussianPass(horizontal.textureId, vertical, 0, 1 / height, sigma * height / sample.height);
+      gaussianPass(vertical.textureId, horizontal, 1 / width, 0, sigma * width / cropWidth);
+      gaussianPass(horizontal.textureId, vertical, 0, 1 / height, sigma * height / cropHeight);
       blurred = sample;
       previousBlur = blur;
-      return true;
+      region = crop;
+      return region;
     }
 
     return {
       canvas,
       draw(sample, rect, surface, radius, blur, material) {
-        if (!soften(sample, blur)) return false;
-        const ratio = Math.min(window.devicePixelRatio || 1, 2, 1500 / Math.max(rect.width, rect.height));
+        const crop = soften(sample, blur, rect);
+        if (!crop) return false;
+        const ratio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(900_000 / (rect.width * rect.height)));
         const outputWidth = Math.max(1, Math.round(rect.width * ratio));
         const outputHeight = Math.max(1, Math.round(rect.height * ratio));
         if (canvas.width !== outputWidth) canvas.width = outputWidth;
@@ -362,11 +371,12 @@ const liquidGlass = (() => {
         gl.viewport(0, 0, outputWidth, outputHeight);
         const uniforms = drawWith(glassProgram);
         useTexture(0, original);
-        useTexture(1, vertical.textureId);
+        useTexture(1, blur === 0 ? original : vertical.textureId);
         gl.uniform1i(uniforms.scene, 0);
         gl.uniform1i(uniforms.softScene, 1);
         gl.uniform2f(uniforms.viewport, sample.width, sample.height);
         gl.uniform4f(uniforms.bounds, rect.left, rect.top - sample.top, rect.width, rect.height);
+        gl.uniform4fv(uniforms.blurBounds, crop);
         gl.uniform4f(uniforms.surface, surface.left, surface.top - sample.top, surface.width, surface.height);
         gl.uniform4fv(uniforms.material, material);
         gl.uniform2f(uniforms.pointer, highlight?.[0] ?? -10000, (highlight?.[1] ?? -10000) - sample.top);
@@ -386,24 +396,50 @@ const liquidGlass = (() => {
     };
   }
 
+  function warm() {
+    if (renderer !== undefined || warmTask) return;
+    warmTask = requestIdleCallback(() => {
+      warmTask = 0;
+      try {
+        renderer = makeRenderer();
+        if (renderer) {
+          // Trigger deferred driver compilation away from the first interaction.
+          const image = Object.assign(document.createElement('canvas'), { width: 16, height: 16 });
+          const box = { left: 0, top: 0, width: 16, height: 16 };
+          renderer.draw({ image, width: 16, height: 16, top: 0 }, box, box, 5, 6, [.16, 0, 0, 0]);
+          renderer.release();
+        }
+      } catch {
+        renderer = null;
+      }
+      if (renderer && owner && source && !closing) {
+        owner.prepend(renderer.canvas);
+        resize.observe(owner);
+        queueDraw();
+      }
+    }, { timeout: 1250 });
+  }
+
   function paint() {
     if (!owner || !frame || !renderer || closing) return;
-    const scene = owner.closest('#panel-overlay');
-    // The full-window canvas cannot follow the pane's entrance transform.
-    if (scene && motion) return;
-    const surface = layoutBox(owner);
-    const rect = scene ? layoutBox(scene) : surface;
-    if (surface.width < 4 || surface.height < 4 || rect.width < 4 || rect.height < 4) return;
+    const box = layoutBox(owner);
+    if (box.width < 4 || box.height < 4 || box.top + box.height <= frame.top) return;
     const style = getComputedStyle(owner);
-    const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 16, surface.height / 2, surface.width / 2);
-    const blur = parseFloat(style.getPropertyValue('--blur')) || 22;
+    const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 16, box.height / 2, box.width / 2);
+    const blur = Number.parseFloat(style.getPropertyValue('--blur'));
     const root = document.documentElement;
-    const tint = root.classList.contains('classic-glass') ? -1 : parseFloat(style.getPropertyValue('--alpha')) || 0.16;
+    const classic = root.classList.contains('classic-glass');
+    const tint = classic ? -1 : Number.parseFloat(style.getPropertyValue('--alpha'));
     const clear = owner.matches('#find-panel, #suggest, #tab-preview');
-    const material = [tint, Number(root.dataset.theme === 'light'), Number(Boolean(scene)), Number(clear)];
-    if (!renderer.draw(frame, rect, surface, radius, blur, material)) return;
+    const material = [tint, Number(root.dataset.theme === 'light'),
+      Number(classic ? blur === 0 : owner.classList.contains('panel')), Number(clear)];
+    const border = parseFloat(style.borderLeftWidth);
+    const canvasBox = { left: box.left + border, top: box.top + border,
+      width: box.width - 2 * border, height: box.height - 2 * border };
+    renderer.canvas.style.setProperty('--glass-page-inset', Math.max(0, frame.top - canvasBox.top) + 'px');
+    if (!renderer.draw(frame, canvasBox, box, radius, blur, material)) return;
     owner.classList.add('glass-ready');
-    scene?.classList.add('glass-scene-ready');
+    reveal();
   }
 
   function queueDraw() {
@@ -428,68 +464,103 @@ const liquidGlass = (() => {
   }
 
   function setPage(pageKey) {
-    if (cache?.key !== pageKey) {
-      cache = null;
-      if (!owner) renderer?.release();
-    }
-    if (request?.key !== pageKey) request = null;
+    if (cache?.key !== pageKey) cache = null;
+    if (!owner) renderer?.release();
   }
 
-  async function prepare(pageKey, readFrame) {
-    if (!pageKey || !readFrame || renderer === null || fresh(pageKey) || request?.key === pageKey) return;
+  async function prepare(pageKey, readFrame, refresh = false) {
+    if (!pageKey || !readFrame || renderer === null || request || (!refresh && fresh(pageKey))) return;
+    warm();
     const job = { key: pageKey };
     request = job;
+    lastCapture = performance.now();
     try {
       const sample = await readFrame();
-      if (request !== job || !sample?.image) return;
+      if (!sample?.image || document.hidden) return;
       const image = new Image();
       image.src = 'data:image/jpeg;base64,' + sample.image;
       await image.decode();
-      if (request !== job) return;
+      if ((owner && key !== pageKey) || document.hidden) return;
       const decoded = { image, width: sample.width, height: sample.height, top: sample.top };
       cache = { key: pageKey, time: performance.now(), frame: decoded };
-      if (owner && key === pageKey && !closing && !frame) {
+      if (owner && source && key === pageKey && !closing) {
         frame = decoded;
         queueDraw();
       }
       if (!owner) releaseWhenIdle();
     } catch {
-      // The translucent CSS surface still works if WebGL or the page sample is unavailable.
+      // The CSS material remains visible if WebGL or the page sample is unavailable.
     } finally {
-      if (request === job) request = null;
+      request = null;
+      scheduleCapture();
     }
+  }
+
+  function scheduleCapture() {
+    if (captureTimer || request || !dirty || !owner || !source || closing || !renderer || document.hidden) return;
+    captureTimer = setTimeout(() => {
+      captureTimer = null;
+      if (!owner || !source || closing || document.hidden) return;
+      dirty = false;
+      prepare(key, source, true);
+    }, Math.max(20, 112 - (performance.now() - lastCapture)));
+  }
+
+  function pageMoved(pageKey) {
+    if (cache?.key === pageKey) cache = null;
+    if (key !== pageKey || !owner || !source || closing) return;
+    dirty = true;
+    scheduleCapture();
+  }
+
+  function resetOpening() {
+    clearTimeout(opening?.timer);
+    opening?.layer.removeAttribute('data-glass-opening');
+    opening = null;
+  }
+
+  function reveal() {
+    if (!opening?.layoutReady || (!owner.classList.contains('glass-ready') && !opening.expired)) return;
+    resetOpening();
+    enter(closedPane);
+    owner.dispatchEvent(new Event('glass-reveal'));
   }
 
   function clearSurface() {
     motion?.cancel();
     motion = null;
+    resetOpening();
+    clearTimeout(captureTimer);
+    captureTimer = null;
+    dirty = false;
     if (!owner) return;
     resize.unobserve(owner);
     owner.classList.remove('glass-ready');
     const layer = owner.closest('#panel-overlay') ?? owner;
-    layer.classList.remove('glass-leaving', 'glass-scene-ready');
+    layer.classList.remove('glass-leaving');
     layer.inert = false;
     renderer?.canvas.remove();
     owner = null;
     highlight = null;
     closing = false;
     frame = null;
+    source = null;
     releaseWhenIdle();
   }
 
   function hide() {
     if (!owner || closing) return;
-    if (!animated()) return clearSurface();
+    if (opening || !animated()) return clearSurface();
     const target = owner;
     const layer = target.closest('#panel-overlay') ?? target;
     layer.classList.add('glass-leaving');
-    layer.classList.remove('glass-scene-ready');
     layer.inert = true;
     const style = getComputedStyle(target);
     const from = { transform: style.transform, opacity: style.opacity };
     motion?.cancel();
     closing = true;
-    const exit = target.animate([from, closed], { duration: 126, easing: ease });
+    const exit = target.animate([from, target.classList.contains('panel') ? closedPane : closed],
+      { duration: 148, easing: ease, fill: 'both' });
     motion = exit;
     exit.finished.then(() => { if (motion === exit) clearSurface(); }, () => {});
   }
@@ -498,12 +569,12 @@ const liquidGlass = (() => {
     motion?.cancel();
     motion = null;
     if (!animated()) return;
-    const animation = owner.animate([from, opened], { duration: 197, easing: ease });
+    const animation = owner.animate([from, opened],
+      { duration: owner.classList.contains('panel') ? 245 : 210, easing: ease });
     motion = animation;
     animation.finished.then(() => {
       if (motion !== animation) return;
       motion = null;
-      if (owner?.closest('#panel-overlay')) queueDraw();
     }, () => {});
   }
 
@@ -513,20 +584,23 @@ const liquidGlass = (() => {
     enter(closed);
   }
 
-  function show(surface, pageKey, readFrame) {
+  function show(surface, pageKey, readFrame, ready) {
     if (!surface) return hide();
     if (owner === surface && !closing) {
-      if (key !== pageKey) {
+      if (key !== pageKey || Boolean(source) !== Boolean(readFrame)) {
         owner.classList.remove('glass-ready');
-        owner.closest('#panel-overlay')?.classList.remove('glass-scene-ready');
-        frame = null;
         key = pageKey;
-        prepare(pageKey, readFrame);
+        source = readFrame;
+        frame = source ? fresh(key) : null;
+        dirty = Boolean(source && !frame);
+        if (frame) queueDraw();
+        else scheduleCapture();
       }
       return;
     }
     let from = closed;
     const reopening = owner === surface && closing && key === pageKey;
+    const sharedFrame = key === pageKey && source ? frame : null;
     if (reopening) {
       const style = getComputedStyle(surface);
       from = { transform: style.transform, opacity: style.opacity };
@@ -541,20 +615,37 @@ const liquidGlass = (() => {
       owner = surface;
       key = pageKey;
     }
-    if (renderer === undefined) {
-      try { renderer = makeRenderer(); } catch { renderer = null; }
+    source = readFrame;
+    if (ready && !reopening) {
+      const layer = owner.closest('#panel-overlay');
+      layer.setAttribute('data-glass-opening', '');
+      const pending = opening = { layer, layoutReady: false, expired: !source || renderer === null };
+      pending.timer = setTimeout(() => {
+        pending.expired = true;
+        if (opening === pending) reveal();
+      }, 105);
+      ready.then(() => {
+        if (opening !== pending) return;
+        pending.layoutReady = true;
+        paint();
+        reveal();
+      });
     }
-    enter(from);
     if (renderer) {
       if (!reopening) {
-        (owner.closest('#panel-overlay') ?? owner).prepend(renderer.canvas);
+        owner.prepend(renderer.canvas);
         resize.observe(owner);
       }
-      if (!reopening) frame = readFrame ? fresh(pageKey) : null;
-      if (!frame) prepare(pageKey, readFrame);
-      else if (!owner.classList.contains('glass-ready') || owner.closest('#panel-overlay')) paint();
     }
+    if (!reopening) frame = source ? sharedFrame ?? fresh(key) : null;
+    if (source) {
+      warm();
+      if (frame) paint();
+      else if (request && request.key !== key) dirty = true;
+      else prepare(key, source);
+    }
+    if (reopening || (!ready && !(surface instanceof HTMLDialogElement))) enter(from);
   }
 
-  return { show, replay, prepare, setPage, animated, active: () => Boolean(owner), repaint: queueDraw };
+  return { show, replay, warm, prepare, setPage, pageMoved, animated, active: () => Boolean(owner), repaint: queueDraw };
 })();

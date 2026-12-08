@@ -1462,6 +1462,70 @@ pub fn raise(view: &Webview) {
     });
 }
 
+pub fn wait_page_scroll(view: &Webview, on_scroll: impl FnOnce(bool) + Send + 'static) {
+    // Listen only while a visible glass surface requests frames. The listener
+    // removes itself on scroll, timeout or navigation, without page IPC bindings.
+    let expression = r#"new Promise(resolve => {
+        const finish = moved => {
+            clearTimeout(timer);
+            removeEventListener('scroll', scrolled, true);
+            resolve(moved);
+        };
+        const scrolled = () => finish(true);
+        const timer = setTimeout(() => finish(false), 1250);
+        addEventListener('scroll', scrolled, { capture: true, passive: true, once: true });
+    })"#;
+    let _ = view.with_webview(move |platform| unsafe {
+        let Ok(native) = platform.controller().CoreWebView2() else {
+            return;
+        };
+        let request = serde_json::json!({
+            "expression": expression,
+            "awaitPromise": true,
+            "returnByValue": true
+        });
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+            move |result, response| {
+                let moved = result.is_ok()
+                    && serde_json::from_str::<serde_json::Value>(&response)
+                        .ok()
+                        .is_some_and(|output| output["result"]["value"] == true);
+                on_scroll(moved);
+                Ok(())
+            },
+        ));
+        let _ = native.CallDevToolsProtocolMethod(
+            windows::core::w!("Runtime.evaluate"),
+            &HSTRING::from(request.to_string()),
+            &done,
+        );
+    });
+}
+
+pub fn scroll_page(view: &Webview, x: f64, y: f64, dx: f64, dy: f64, modifiers: u8) {
+    let _ = view.with_webview(move |platform| unsafe {
+        let controller = platform.controller();
+        let mut zoom = 1.0;
+        if controller.ZoomFactor(&mut zoom).is_err() || zoom <= 0.0 {
+            return;
+        }
+        let Ok(native) = controller.CoreWebView2() else {
+            return;
+        };
+        let params = serde_json::json!({
+            "type": "mouseWheel", "x": x / zoom, "y": y / zoom,
+            "deltaX": dx / zoom, "deltaY": dy / zoom, "modifiers": modifiers,
+            "pointerType": "mouse"
+        });
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        let _ = native.CallDevToolsProtocolMethod(
+            windows::core::w!("Input.dispatchMouseEvent"),
+            &HSTRING::from(params.to_string()),
+            &done,
+        );
+    });
+}
+
 pub fn capture_page_frame(
     view: &Webview,
     quality: u8,

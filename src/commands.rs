@@ -359,7 +359,7 @@ pub fn ui_state(app: AppHandle) -> Value {
 pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
     settings.sanitize();
     let state = app.state::<AppState>();
-    let (update_page, update_layout, update_theme, update_wallpaper) = {
+    let (update_page, update_layout, update_theme, update_wallpaper, update_material) = {
         let mut store = state.store_guard();
         settings
             .protection_sites
@@ -368,8 +368,10 @@ pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
         let animations_changed = settings.animations != store.settings.animations;
         let update_wallpaper =
             animations_changed || settings.animated_wallpaper != store.settings.animated_wallpaper;
+        let update_material = settings.optical_glass != store.settings.optical_glass
+            || settings.glass_opacity != store.settings.glass_opacity
+            || settings.blur_strength != store.settings.blur_strength;
         let update_page = new_theme
-            || settings.optical_glass != store.settings.optical_glass
             || settings.show_protection_stats != store.settings.show_protection_stats
             || settings.accent != store.settings.accent
             || animations_changed
@@ -400,7 +402,13 @@ pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
             state.save_closed_tabs(&store);
         }
         state.save_settings(&store);
-        (update_page, update_layout, new_theme, update_wallpaper)
+        (
+            update_page,
+            update_layout,
+            new_theme,
+            update_wallpaper,
+            update_material,
+        )
     };
     if update_theme {
         layout::set_theme(&app);
@@ -414,6 +422,9 @@ pub fn save_settings(app: AppHandle, mut settings: Settings) -> Settings {
     }
     if update_wallpaper {
         browser::set_wallpaper(&app, settings.animated_wallpaper && settings.animations);
+    }
+    if update_material {
+        browser::set_glass_material(&app, &settings);
     }
     if update_page {
         browser::refresh_internal(&app);
@@ -487,6 +498,9 @@ pub fn set_ui_overlay(app: AppHandle, pixels: u32) -> Result<(), String> {
         state.ui_overlay.store(previous, Relaxed);
         return Err(error.to_string());
     }
+    if (previous == 10_000) != (pixels == 10_000) {
+        browser::set_page_covered(&app, pixels == 10_000);
+    }
     Ok(())
 }
 
@@ -497,7 +511,7 @@ pub async fn glass_frame(app: AppHandle, id: u32) -> Option<Value> {
         let (send, mut receive) = tauri::async_runtime::channel(1);
         let handle = app.clone();
         app.run_on_main_thread(move || {
-            if handle.state::<AppState>().store_guard().tabs.active_id != id {
+            if !handle.state::<AppState>().store_guard().active().is_some_and(|tab| tab.id == id && !tab.private) {
                 return;
             }
             let Ok((width, height, top, _)) = layout::metrics(&handle) else { return };
@@ -505,17 +519,117 @@ pub async fn glass_frame(app: AppHandle, id: u32) -> Option<Value> {
             let Ok(chrome_top) = layout::chrome_top(&window, top) else { return };
             let Some(view) = browser::active_webview(&handle) else { return };
             if width > 0.0 && height > top {
-                crate::windows::capture_page_frame(&view, 88, move |image| {
+                crate::windows::capture_page_frame(&view, 76, move |image| {
                     let _ = send.try_send(json!({ "image": image, "width": width, "height": height - top, "top": top - chrome_top }));
                 });
             }
         }).ok()?;
-        receive.recv().await
+        tokio::time::timeout(std::time::Duration::from_millis(650), receive.recv())
+            .await
+            .ok()?
     }
     #[cfg(not(windows))]
     {
         let _ = (app, id);
         None
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct PageWheel {
+    x: f64,
+    y: f64,
+    dx: f64,
+    dy: f64,
+    modifiers: u8,
+}
+
+#[tauri::command]
+pub async fn wait_glass_scroll(app: AppHandle, id: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let (send, mut receive) = tauri::async_runtime::channel(1);
+        let handle = app.clone();
+        let queued = app.run_on_main_thread(move || {
+            let state = handle.state::<AppState>();
+            if state.ui_overlay.load(Relaxed) == 0
+                || !state
+                    .store_guard()
+                    .active()
+                    .is_some_and(|tab| tab.id == id && !tab.private)
+            {
+                return;
+            }
+            if let Some(view) = browser::active_webview(&handle) {
+                crate::windows::wait_page_scroll(&view, move |moved| {
+                    let _ = send.try_send(moved);
+                });
+            }
+        });
+        if queued.is_err() {
+            return false;
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(2), receive.recv())
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id);
+        false
+    }
+}
+
+#[tauri::command]
+pub fn scroll_page_under_chrome(app: AppHandle, id: u32, wheel: PageWheel) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let state = handle.state::<AppState>();
+            if state.ui_overlay.load(Relaxed) == 0 || state.store_guard().tabs.active_id != id {
+                return;
+            }
+            let Ok((width, height, strip, _)) = layout::metrics(&handle) else {
+                return;
+            };
+            let Some(window) = handle.get_window("main") else {
+                return;
+            };
+            let Ok(top) = layout::chrome_top(&window, strip) else {
+                return;
+            };
+            let y = wheel.y + top - strip;
+            if !(0.0..width).contains(&wheel.x) || !(0.0..height - strip).contains(&y) {
+                return;
+            }
+            if let Some(view) = browser::active_webview(&handle) {
+                crate::windows::scroll_page(
+                    &view,
+                    wheel.x,
+                    y,
+                    wheel.dx.clamp(-8192.0, 8192.0),
+                    wheel.dy.clamp(-8192.0, 8192.0),
+                    wheel.modifiers & 15,
+                );
+            }
+        })
+        .map_err(|error| error.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            app,
+            id,
+            wheel.x,
+            wheel.y,
+            wheel.dx,
+            wheel.dy,
+            wheel.modifiers,
+        );
+        Ok(())
     }
 }
 

@@ -210,7 +210,6 @@ async function openSiteControls() {
   const opening = controls.hidden;
   closeLayer();
   if (!opening) return;
-  const anchor = $('site-icon');
   const status = $('site-controls-status');
   const rows = $('site-controls-list');
   const origin = $('site-controls-origin');
@@ -246,7 +245,6 @@ async function openSiteControls() {
   origin.textContent = new URL(url).origin;
   status.textContent = 'Загрузка…';
   controls.hidden = false;
-  alignPopup(controls, anchor.getBoundingClientRect().left);
   setLayer();
   $('site-controls-close').focus({ preventScroll: true });
   try {

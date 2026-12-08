@@ -195,6 +195,7 @@ function showState(next) {
   if (pageChanged) {
     closeFind();
     liquidGlass.setPage(glassPage().key);
+    if (currentOverlay) setLayer();
   }
   if (tabChanged || !editAddress) address.value = displayUrl(next.currentUrl);
   const site = $('site-icon');
@@ -820,11 +821,41 @@ function cycle(direction) {
 
 function glassPage() {
   const id = state.activeTabId;
+  const chromeHeight = chrome.offsetHeight;
   return {
-    key: id ? [id, window.innerWidth, window.devicePixelRatio, viewportRevision, state.mediaFullscreen, state.currentUrl].join(':') : null,
-    read: id && isWindows ? () => core.invoke('glass_frame', { id }) : null,
+    key: id && !state.private ? [id, window.innerWidth, window.devicePixelRatio, viewportRevision, chromeHeight, state.currentUrl].join(':') : null,
+    read: id && isWindows && !state.private ? () => core.invoke('glass_frame', { id }) : null,
   };
 }
+let glassScrollWatch;
+let glassScrollPending = false;
+let glassScrollTimer;
+function watchGlassScroll(pageKey) {
+  if (glassScrollWatch?.key === pageKey) return;
+  clearTimeout(glassScrollTimer);
+  glassScrollWatch = pageKey ? { key: pageKey, id: state.activeTabId } : null;
+  waitGlassScroll();
+}
+
+async function waitGlassScroll() {
+  if (!glassScrollWatch || glassScrollPending || document.hidden) return;
+  const watch = glassScrollWatch;
+  const started = performance.now();
+  glassScrollPending = true;
+  try {
+    if (await core.invoke('wait_glass_scroll', { id: watch.id }) && glassScrollWatch === watch) {
+      liquidGlass.pageMoved(watch.key);
+    }
+  } catch {
+    // The page can navigate or close while the passive scroll listener is waiting.
+  } finally {
+    glassScrollPending = false;
+    if (glassScrollWatch) {
+      glassScrollTimer = setTimeout(waitGlassScroll, Math.max(0, 60 - (performance.now() - started)));
+    }
+  }
+}
+document.addEventListener('visibilitychange', waitGlassScroll);
 const reloadFrame = $('reload-frame');
 let reloadTransition;
 let reloadTimer;
@@ -908,14 +939,14 @@ function syncOverlay() {
   return overlaySync;
 }
 function prepareGlass() {
-  if (state.loading) return;
+  if (state.loading || document.hidden) return;
   const { key, read } = glassPage();
   liquidGlass.prepare(key, read);
 }
-for (const trigger of [chrome, $('menu-button'), $('downloads-button'), address]) {
+for (const trigger of [$('menu-button'), $('downloads-button'), $('extensions-button'), $('site-icon'), address]) {
   trigger.addEventListener('pointerenter', () => {
     clearTimeout(glassIntent);
-    glassIntent = setTimeout(prepareGlass, 55);
+    glassIntent = setTimeout(prepareGlass, 80);
   });
   trigger.addEventListener('pointerleave', () => clearTimeout(glassIntent));
 }
@@ -933,6 +964,7 @@ function setLayer() {
     const trigger = surface === downloads ? $('downloads-button')
       : surface === extensions ? $('extensions-button') : surface === updatePanel ? $('update-button') : null;
     if (trigger) alignToolbarPopup(surface, trigger);
+    if (surface === siteControls()) alignPopup(surface, $('site-icon').getBoundingClientRect().left);
     if (surface && !tabPreview.hidden) closeTabPreview();
     backdrop.hidden = !surface || finding || surface.id === 'page-problem-card' || !panel.hidden || Boolean(dialog);
     chrome.inert = !panel.hidden || !welcome.hidden || Boolean(dialog);
@@ -956,11 +988,12 @@ function setLayer() {
       }, liquidGlass.animated() && (liquidGlass.active() || !passiveOverlay) ? 155 : 0);
     }
     passiveOverlay = !surface && (!tabPreview.hidden || !reloadFrame.hidden);
-    syncOverlay();
+    const layoutReady = syncOverlay();
     const { key, read } = glassPage();
     const glassSurface = surface ?? (tabPreview.hidden ? null : tabPreview);
-    const useSnapshot = !dialog && glassSurface?.id !== 'page-problem-card' && !glassSurface?.hasAttribute('data-private');
-    liquidGlass.show(glassSurface, key, useSnapshot ? read : null);
+    const useSnapshot = Boolean(glassSurface) && !dialog && glassSurface.id !== 'page-problem-card' && !glassSurface.hasAttribute('data-private');
+    liquidGlass.show(glassSurface, key, useSnapshot ? read : null, glassSurface === settingsPanel ? layoutReady : null);
+    watchGlassScroll(useSnapshot && read && glassSurface !== tabPreview ? key : null);
   });
 }
 function hideSuggestions() {
@@ -1395,6 +1428,21 @@ const lightScheme = matchMedia('(prefers-color-scheme: light)');
 function effectiveTheme(theme) {
   return theme === 'system' ? (lightScheme.matches ? 'light' : 'dark') : theme;
 }
+function applyGlassMaterial(settings) {
+  root.style.setProperty('--alpha', settings.glass_opacity);
+  root.style.setProperty('--blur', settings.blur_strength + 'px');
+  root.classList.toggle('clear-glass', settings.blur_strength < 4 || settings.glass_opacity < .05);
+  liquidGlass.repaint();
+}
+
+function updateRangeReadout(range, readout) {
+  const value = range.valueAsNumber;
+  const formatted = range.id === 'blur-strength' ? `${value} px` : `${Math.round(value * 100)} %`;
+  readout.textContent = formatted;
+  range.setAttribute('aria-valuetext', formatted);
+  range.style.setProperty('--range-progress', `${100 * (value - Number(range.min)) / (Number(range.max) - Number(range.min))}%`);
+}
+
 lightScheme.addEventListener('change', () => {
   const settings = settingsDraft ?? state.settings;
   if (settings?.theme !== 'system') return;
@@ -1421,8 +1469,7 @@ function applySettings(settings) {
   root.classList.toggle('tab-previews', settings.tab_previews !== false);
   if (settings.tab_previews === false) closeTabPreview();
   root.style.setProperty('--accent', settings.accent);
-  root.style.setProperty('--alpha', settings.glass_opacity);
-  root.style.setProperty('--blur', settings.blur_strength + 'px');
+  applyGlassMaterial(settings);
   root.style.setProperty('--scale', settings.ui_scale);
   $('tabs-row').hidden = settings.show_tab_row === false;
   $('tab-list').hidden = settings.show_tab_row;
@@ -1441,22 +1488,21 @@ function applySettings(settings) {
     }
   }
   for (const readout of sliderValues) {
-    const range = $(readout.dataset.rangeFor);
-    const value = range.valueAsNumber;
-    const formatted = range.id === 'blur-strength' ? `${value} px` : `${Math.round(value * 100)} %`;
-    readout.textContent = formatted;
-    range.setAttribute('aria-valuetext', formatted);
-    range.style.setProperty('--range-progress', `${100 * (value - Number(range.min)) / (Number(range.max) - Number(range.min))}%`);
+    updateRangeReadout($(readout.dataset.rangeFor), readout);
   }
   $('reset-download-directory').disabled = !settings.download_directory;
   for (const swatch of document.querySelectorAll('.swatch')) {
     swatch.setAttribute('aria-pressed', String(swatch.dataset.color === settings.accent.toLowerCase()));
   }
-  liquidGlass.repaint();
 }
-function changeSetting(name, value, persist) {
+function changeSetting(name, value, persist, field) {
   if (!state.settings) return;
   settingsDraft = { ...(settingsDraft ?? state.settings), [name]: value };
+  if (!persist && (name === 'glass_opacity' || name === 'blur_strength')) {
+    applyGlassMaterial(settingsDraft);
+    updateRangeReadout(field, sliderValues.find(readout => readout.dataset.rangeFor === field.id));
+    return;
+  }
   applySettings(settingsDraft);
   if (!persist) return;
   const revision = ++latestSave;
@@ -1466,7 +1512,7 @@ function changeSetting(name, value, persist) {
     if (saved) {
       const moved = saved.compact !== state.settings.compact || saved.show_tab_row !== state.settings.show_tab_row || saved.show_bookmark_bar !== state.settings.show_bookmark_bar;
       state.settings = saved;
-      if (moved) liquidGlass.repaint();
+      if (moved) refreshGlassViewport();
     }
     if (revision === latestSave && settingsDraft === snapshot) {
       settingsDraft = null;
@@ -1480,7 +1526,7 @@ for (const field of settingsControls) {
       field.type === 'range' || Object.hasOwn(field.dataset, 'number') ? Number(field.value) : field.value
   );
   if (field.type === 'range' || field.type === 'color') {
-    field.addEventListener('input', () => changeSetting(field.dataset.setting, value(), false));
+    field.addEventListener('input', () => changeSetting(field.dataset.setting, value(), false, field));
   }
   field.addEventListener('change', () => changeSetting(field.dataset.setting, value(), true));
 }
@@ -1736,8 +1782,15 @@ $('support-open').addEventListener('click', async () => {
   await run('add_tab', { url: 'https://github.com/cyberangeldrip-source/aurora-browser/issues/new' });
   if (currentPanel === 'about') dismissLayer();
 });
+let panelViewMotion;
+settingsPanel.addEventListener('glass-reveal', () => {
+  if (!settingsPanel.contains(document.activeElement) && !groupEditor.open) {
+    $('panel-close').focus({ preventScroll: true });
+  }
+});
 function openPanel(view) {
   const opening = panel.hidden;
+  const switching = !opening && view !== currentPanel;
   if (opening) {
     const active = document.activeElement;
     panelReturnFocus = !menu.hidden ? $('menu-button') : !extensions.hidden ? $('extensions-button') :
@@ -1783,6 +1836,12 @@ function openPanel(view) {
     loadSupportReport();
   }
   setLayer();
+  panelViewMotion?.cancel();
+  if (switching && liquidGlass.animated()) {
+    panelViewMotion = $('view-' + view).animate(
+      [{ opacity: .48, transform: 'translateY(5px)' }, { opacity: 1, transform: 'none' }],
+      { duration: 205, easing: 'cubic-bezier(.22,.72,.24,1)' });
+  }
   if (opening) {
     run('focus_chrome').then(() => {
       if (currentPanel === view && !groupEditor.open) $('panel-close').focus({ preventScroll: true });
@@ -2406,6 +2465,37 @@ $('extensions-close').addEventListener('click', dismissLayer);
 $('downloads-folder').addEventListener('click', () => run('open_downloads_folder'));
 backdrop.addEventListener('click', dismissLayer);
 panel.addEventListener('click', (e) => { if (e.target === panel) dismissLayer(); });
+let pageWheel;
+document.addEventListener('wheel', (e) => {
+  if (!isWindows || !state.activeTabId || e.defaultPrevented || !e.cancelable) return;
+  const outside = e.target === backdrop || e.target === panel || e.target === document.body || e.target === root;
+  if (!outside || !sentOverlay || !welcome.hidden || document.querySelector('dialog[open]')) return;
+  if (e.clientY < chrome.getBoundingClientRect().bottom || (!e.deltaX && !e.deltaY)) return;
+  e.preventDefault();
+  const unit = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 40
+    : e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? window.innerHeight - chrome.offsetHeight : 1;
+  const modifiers = Number(e.altKey) | Number(e.ctrlKey) * 2 | Number(e.metaKey) * 4 | Number(e.shiftKey) * 8;
+  const id = state.activeTabId;
+  function flush() {
+    const pending = pageWheel;
+    pageWheel = null;
+    if (pending && pending.id === state.activeTabId) {
+      core.invoke('scroll_page_under_chrome', pending).then(() => {
+        if (pending.id === state.activeTabId) liquidGlass.pageMoved(glassPage().key);
+      }, () => {});
+    }
+  }
+  if (pageWheel && (pageWheel.id !== id || pageWheel.wheel.modifiers !== modifiers
+      || Math.abs(pageWheel.wheel.x - e.clientX) + Math.abs(pageWheel.wheel.y - e.clientY) > 12)) {
+    flush();
+  }
+  if (!pageWheel) {
+    pageWheel = { id, wheel: { x: e.clientX, y: e.clientY, dx: 0, dy: 0, modifiers } };
+    requestAnimationFrame(flush);
+  }
+  pageWheel.wheel.dx += e.deltaX * unit;
+  pageWheel.wheel.dy += e.deltaY * unit;
+}, { passive: false });
 document.addEventListener('click', (e) => {
   const item = e.target.closest('button');
   if (!item || item.disabled) return;
@@ -2523,6 +2613,7 @@ async function init() {
   syncWindow();
   if (state.meta?.welcome) startWelcome();
   else {
+    if (isWindows && state.settings?.optical_glass !== false) liquidGlass.warm();
     refreshSiteRequest();
     startUpdateUi();
   }

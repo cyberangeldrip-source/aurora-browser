@@ -20,10 +20,10 @@ pub struct Settings {
     pub theme: String,
     /// HEX-цвет акцента, например "#7C5CFF"
     pub accent: String,
-    /// Непрозрачность стеклянных панелей: 0.05 .. 0.45
+    /// Плотность стеклянных панелей: 0.0 .. 0.45
     pub glass_opacity: f64,
     pub optical_glass: bool,
-    /// Сила blur в px: 4 .. 64
+    /// Размытие в px: 0 .. 64
     pub blur_strength: f64,
     /// Плавные анимации
     pub animations: bool,
@@ -104,8 +104,8 @@ impl Settings {
         {
             self.accent = "#7C5CFF".into();
         }
-        self.glass_opacity = self.glass_opacity.clamp(0.05, 0.45);
-        self.blur_strength = self.blur_strength.clamp(4.0, 64.0);
+        self.glass_opacity = self.glass_opacity.clamp(0.0, 0.45);
+        self.blur_strength = self.blur_strength.clamp(0.0, 64.0);
         self.search_engine = match self.search_engine.as_str() {
             "yandex" | "duckduckgo" | "bing" => self.search_engine.clone(),
             _ => "google".into(),
@@ -118,6 +118,24 @@ impl Settings {
             || !std::path::Path::new(&self.download_directory).is_absolute()
         {
             self.download_directory.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn glass_preserves_zero_density_and_one_pixel_blur() {
+        for blur in [0.0, 1.0, 22.0] {
+            let mut settings: Settings = serde_json::from_value(serde_json::json!({
+                "glass_opacity": 0.0, "blur_strength": blur
+            }))
+            .unwrap();
+            settings.sanitize();
+            assert_eq!(settings.glass_opacity, 0.0);
+            assert_eq!(settings.blur_strength, blur);
         }
     }
 }

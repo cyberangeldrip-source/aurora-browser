@@ -173,6 +173,10 @@ pub fn handle(app: &AppHandle, webview: &str, request: Request<Vec<u8>>) -> Resp
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/wallpaper.js"),
         ),
+        "res/glass-profile.js" => asset(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/glass-profile.js"),
+        ),
         "res/tooltip.js" => asset(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/tooltip.js"),

@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="chrome.css">
   <link rel="stylesheet" href="welcome.css">
   <link rel="stylesheet" href="tooltip.css">
+  <script src="glass-profile.js" defer></script>
   <script src="liquid.js" defer></script>
   <script src="reorder.js" defer></script>
   <script src="update.js" defer></script>
@@ -127,12 +128,14 @@
         </select>
       </label>
       <div id="site-controls-list"></div>
-      <button type="button" class="pill" id="site-logins-button" aria-expanded="false" aria-controls="site-logins" hidden>Сохранённые входы</button>
+      <div class="site-controls-actions">
+        <button type="button" class="pill" id="site-logins-button" aria-expanded="false" aria-controls="site-logins" hidden>Сохранённые входы</button>
+        <button type="button" class="pill danger" id="site-data-clear" aria-label="Очистить данные сайта">Очистить данные</button>
+      </div>
       <div id="site-logins" class="collection" hidden>
         <p id="site-logins-status" class="muted" role="status"></p>
         <div id="site-login-accounts"></div>
       </div>
-      <div class="button-row"><button type="button" class="pill danger" id="site-data-clear">Очистить данные сайта</button></div>
     </div>
   </section>
   <section id="menu" class="menu glass primary-menu" aria-labelledby="main-menu-title" hidden>
@@ -226,11 +229,11 @@
           <button type="button" class="icon-button" id="panel-close" data-icon="close" title="Закрыть (Esc)"></button>
         </header>
         <nav class="settings-jump" id="settings-jump" aria-label="Категории настроек">
-          <button type="button" data-settings-target="settings-look" data-icon="palette">Оформление</button>
-          <button type="button" data-settings-target="settings-start" data-icon="startup">Запуск и поиск</button>
-          <button type="button" data-settings-target="settings-privacy" data-icon="shield">Приватность</button>
-          <button type="button" data-settings-target="settings-downloads" data-icon="download">Загрузки</button>
-          <button type="button" data-settings-target="settings-data" data-icon="folder">Данные</button>
+          <button type="button" data-settings-target="settings-look" data-icon="palette"><span>Оформление</span></button>
+          <button type="button" data-settings-target="settings-start" data-icon="startup"><span>Запуск и поиск</span></button>
+          <button type="button" data-settings-target="settings-privacy" data-icon="shield"><span>Приватность</span></button>
+          <button type="button" data-settings-target="settings-downloads" data-icon="download"><span>Загрузки</span></button>
+          <button type="button" data-settings-target="settings-data" data-icon="folder"><span>Данные</span></button>
         </nav>
         <div class="panel-body" id="panel-body">
           <div class="view" id="view-settings">
@@ -244,8 +247,8 @@
                     <label class="setting-row" for="optical-glass"><span class="setting-copy"><strong>Оптическое стекло</strong><small>Преломление по контуру и отражения. Выключите для классического оформления.</small></span><input type="checkbox" class="switch" id="optical-glass" data-setting="optical_glass"></label>
                     <label class="setting-row" for="theme"><span class="setting-copy"><strong>Цветовая тема</strong><small>Светлая, тёмная или как в Windows</small></span><select id="theme" data-setting="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option><option value="system">Как в системе</option></select></label>
                     <div class="setting-row"><label class="setting-copy" for="accent"><strong>Цвет акцента</strong><small>Подсветка кнопок и активных элементов</small></label><div id="swatches"><input type="color" id="accent" data-setting="accent" aria-label="Свой цвет" title="Свой цвет"></div></div>
-                    <label class="setting-row" for="glass-opacity"><span class="setting-copy"><strong>Плотность стекла</strong><small>Насколько стеклянные панели скрывают фон</small></span><span class="setting-slider"><input type="range" id="glass-opacity" data-setting="glass_opacity" min=".05" max=".45" step=".01"><span class="slider-value" data-range-for="glass-opacity" aria-hidden="true"></span></span></label>
-                    <label class="setting-row" for="blur-strength"><span class="setting-copy"><strong>Размытие фона</strong><small>Насколько мягко виден фон за стеклом</small></span><span class="setting-slider"><input type="range" id="blur-strength" data-setting="blur_strength" min="4" max="64" step="1"><span class="slider-value" data-range-for="blur-strength" aria-hidden="true"></span></span></label>
+                    <label class="setting-row" for="glass-opacity"><span class="setting-copy"><strong>Плотность стекла</strong><small>Насколько стеклянные панели скрывают фон</small></span><span class="setting-slider"><input type="range" id="glass-opacity" data-setting="glass_opacity" min="0" max=".45" step=".01"><span class="slider-value" data-range-for="glass-opacity" aria-hidden="true"></span></span></label>
+                    <label class="setting-row" for="blur-strength"><span class="setting-copy"><strong>Размытие фона</strong><small>На 0 фон остаётся резким</small></span><span class="setting-slider"><input type="range" id="blur-strength" data-setting="blur_strength" min="0" max="64" step="1"><span class="slider-value" data-range-for="blur-strength" aria-hidden="true"></span></span></label>
                     <label class="setting-row" for="ui-scale"><span class="setting-copy"><strong>Масштаб интерфейса</strong><small>Меняет размер текста и элементов Aurora</small></span><span class="setting-slider"><input type="range" id="ui-scale" data-setting="ui_scale" min=".85" max="1.15" step=".05"><span class="slider-value" data-range-for="ui-scale" aria-hidden="true"></span></span></label>
                   </div>
                 </div>

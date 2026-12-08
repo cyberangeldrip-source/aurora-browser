@@ -41,7 +41,7 @@ fn esc(text: &str) -> String {
 fn shell(title: &str, body: &str, data: &PageData<'_>, page: &str) -> String {
     format!(
         r#"<!doctype html>
-<html lang="ru" data-theme="{theme}" class="{animations}{glass}" style="--accent:{accent}">
+<html lang="ru" data-theme="{theme}" class="{animations}{glass}" style="--accent:{accent};--blur:{blur}px;--alpha:{density}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -59,8 +59,10 @@ html[data-theme="light"]{{background:#edf0ff;color-scheme:light}}
 <script defer src="{base}/res/reorder.js"></script>
 <script defer src="{base}/res/pages.js"></script>
 <script defer src="{base}/res/tooltip.js"></script>
+{wallpaper_scripts}
 </head>
 <body class="{page}" data-token="{token}">
+{wallpaper}
 {body}
 </body>
 </html>"#,
@@ -76,10 +78,31 @@ html[data-theme="light"]{{background:#edf0ff;color-scheme:light}}
             " classic-glass"
         },
         accent = esc(&data.settings.accent),
-        wallpaper_preload = if page == "home-page" {
+        blur = data.settings.blur_strength,
+        density = data.settings.glass_opacity,
+        wallpaper_preload = if matches!(page, "home-page" | "history-page") {
             format!(
                 r#"<link rel="preload" as="image" href="{}/res/aurora-glass.jpg">"#,
                 urls::url_base()
+            )
+        } else {
+            String::new()
+        },
+        wallpaper_scripts = if matches!(page, "home-page" | "history-page") {
+            format!(
+                r#"<script defer src="{base}/res/glass-profile.js"></script><script defer src="{base}/res/wallpaper.js"></script>"#,
+                base = urls::url_base()
+            )
+        } else {
+            String::new()
+        },
+        wallpaper = if matches!(page, "home-page" | "history-page") {
+            format!(
+                r#"<canvas id="live-wallpaper" aria-hidden="true" data-enabled="{}" hidden></canvas>"#,
+                page == "home-page"
+                    && !data.private
+                    && data.settings.animated_wallpaper
+                    && data.settings.animations
             )
         } else {
             String::new()
@@ -129,7 +152,7 @@ fn home(data: &PageData<'_>) -> String {
     }).collect();
 
     format!(
-        r#"{wallpaper}<main class="home">
+        r#"<main class="home">
   <div class="hero">
     <div class="hero-lockup"><img class="brand-mark" src="{base}/brand" width="78" height="78" alt=""><h1>Aurora</h1></div>
     {search}
@@ -155,11 +178,6 @@ fn home(data: &PageData<'_>) -> String {
         base = urls::url_base(),
         arrow = glyph("forward"),
         shield = glyph("shield-check"),
-        wallpaper = format_args!(
-            r#"<canvas id="live-wallpaper" aria-hidden="true" data-enabled="{}" hidden></canvas><script defer src="{}/res/wallpaper.js"></script>"#,
-            data.settings.animated_wallpaper && data.settings.animations,
-            urls::url_base()
-        ),
         search = search_form(data),
         stats_hidden = if data.settings.show_protection_stats && cfg!(windows) {
             ""

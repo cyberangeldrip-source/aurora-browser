@@ -666,3 +666,35 @@ pub fn set_wallpaper(app: &AppHandle, enabled: bool) {
         let _ = view.eval(&script);
     }
 }
+
+pub fn set_glass_material(app: &AppHandle, settings: &crate::core::model::Settings) {
+    let script = format!(
+        "document.documentElement.classList.toggle('classic-glass', {});\
+         document.documentElement.style.setProperty('--alpha', '{}');\
+         document.documentElement.style.setProperty('--blur', '{}px');",
+        !settings.optical_glass, settings.glass_opacity, settings.blur_strength
+    );
+    for (label, view) in app.webviews() {
+        if label.starts_with("tab-")
+            && view
+                .url()
+                .ok()
+                .is_some_and(|url| urls::is_internal(url.as_str()))
+        {
+            let _ = view.eval(&script);
+        }
+    }
+}
+
+pub fn set_page_covered(app: &AppHandle, covered: bool) {
+    let active = active_webview(app);
+    for view in home_webviews(app) {
+        let covered = covered
+            && active
+                .as_ref()
+                .is_some_and(|active| active.label() == view.label());
+        let _ = view.eval(format!(
+            "document.getElementById('live-wallpaper')?.toggleAttribute('data-covered', {covered})"
+        ));
+    }
+}
