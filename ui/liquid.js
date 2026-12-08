@@ -153,6 +153,10 @@ const liquidGlass = (() => {
   let idleTimer;
   let pendingDraw;
   let highlight;
+  let liveFrameAt = -Infinity;
+  let livePending;
+  let liveDecoding = false;
+  let fallbackOnly = false;
   const sampleAge = 3500;
   const resize = new ResizeObserver(() => queueDraw());
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -266,6 +270,8 @@ const liquidGlass = (() => {
       && gl.getExtension('EXT_color_buffer_half_float') ? halfFloat.HALF_FLOAT_OES : gl.UNSIGNED_BYTE;
     const taps = new Float32Array(20);
     let uploaded;
+    let imageWidth;
+    let imageHeight;
     let blurred;
     let previousBlur;
     let region;
@@ -314,8 +320,14 @@ const liquidGlass = (() => {
     function soften(sample, blur, rect) {
       if (uploaded !== sample) {
         useTexture(0, original);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sample.image);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, !sample.live);
+        if (imageWidth === sample.image.width && imageHeight === sample.image.height) {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, sample.image);
+        } else {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sample.image);
+          imageWidth = sample.image.width;
+          imageHeight = sample.image.height;
+        }
         uploaded = sample;
         blurred = null;
       }
@@ -330,7 +342,7 @@ const liquidGlass = (() => {
       if (blurred === sample && previousBlur === blur && region.every((value, i) => value === crop[i])) return region;
       const [, , cropWidth, cropHeight] = crop;
       let scale = blur <= 2 ? Math.min(1, 1500 / Math.max(cropWidth, cropHeight))
-        : Math.min(.72, 760 / Math.max(cropWidth, cropHeight));
+        : Math.min(.72, (sample.live ? 660 : 760) / Math.max(cropWidth, cropHeight));
       const sigma = blur * .82;
       while (scale * sigma > 6.5) scale *= .5;
       const w = Math.max(1, Math.round(cropWidth * scale));
@@ -391,6 +403,7 @@ const liquidGlass = (() => {
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
         }
         blurred = uploaded = null;
+        imageWidth = imageHeight = undefined;
         width = height = undefined;
       },
     };
@@ -416,12 +429,13 @@ const liquidGlass = (() => {
         owner.prepend(renderer.canvas);
         resize.observe(owner);
         queueDraw();
+        scheduleCapture();
       }
     }, { timeout: 1250 });
   }
 
   function paint() {
-    if (!owner || !frame || !renderer || closing) return;
+    if (!owner || !frame || !renderer || closing || fallbackOnly) return;
     const box = layoutBox(owner);
     if (box.width < 4 || box.height < 4 || box.top + box.height <= frame.top) return;
     const style = getComputedStyle(owner);
@@ -450,8 +464,8 @@ const liquidGlass = (() => {
     });
   }
 
-  function fresh(pageKey) {
-    return cache?.key === pageKey && performance.now() - cache.time < sampleAge ? cache.frame : null;
+  function fresh(pageKey, maximumAge = sampleAge) {
+    return cache?.key === pageKey && performance.now() - cache.time < maximumAge ? cache.frame : null;
   }
 
   function releaseWhenIdle() {
@@ -480,7 +494,7 @@ const liquidGlass = (() => {
       const image = new Image();
       image.src = 'data:image/jpeg;base64,' + sample.image;
       await image.decode();
-      if ((owner && key !== pageKey) || document.hidden) return;
+      if ((owner && key !== pageKey) || document.hidden || liveFrameAt >= lastCapture) return;
       const decoded = { image, width: sample.width, height: sample.height, top: sample.top };
       cache = { key: pageKey, time: performance.now(), frame: decoded };
       if (owner && source && key === pageKey && !closing) {
@@ -496,37 +510,75 @@ const liquidGlass = (() => {
     }
   }
 
-  function scheduleCapture() {
+  function live(pageKey, packet) {
+    if (key !== pageKey || !owner || !source || closing || fallbackOnly || document.hidden) return;
+    livePending = { pageKey, packet };
+    if (!liveDecoding) decodeLive();
+  }
+
+  async function decodeLive() {
+    liveDecoding = true;
+    const { pageKey, packet } = livePending;
+    livePending = null;
+    try {
+      const bytes = packet instanceof ArrayBuffer ? packet : Uint8Array.from(packet).buffer;
+      const header = new DataView(bytes);
+      const width = header.getFloat64(0, true);
+      const height = header.getFloat64(8, true);
+      const top = header.getFloat64(16, true);
+      const image = await createImageBitmap(new Blob([new Uint8Array(bytes, 24)], { type: 'image/jpeg' }),
+        { imageOrientation: 'flipY' });
+      if (key !== pageKey || !owner || !source || closing || fallbackOnly || document.hidden) {
+        image.close();
+        return;
+      }
+      liveFrameAt = performance.now();
+      const previous = frame;
+      frame = { image, width, height, top, live: true };
+      previous?.live && previous.image.close();
+      queueDraw();
+    } catch {
+      // A missed compositor frame can be replaced by the next frame or the single-frame path.
+    } finally {
+      liveDecoding = false;
+      if (livePending) decodeLive();
+    }
+  }
+
+  function scheduleCapture(delay = 20) {
     if (captureTimer || request || !dirty || !owner || !source || closing || !renderer || document.hidden) return;
     captureTimer = setTimeout(() => {
       captureTimer = null;
-      if (!owner || !source || closing || document.hidden) return;
+      if (!owner || !source || closing || fallbackOnly || document.hidden) return;
       dirty = false;
+      if (performance.now() - liveFrameAt < 175) return;
       prepare(key, source, true);
-    }, Math.max(20, 112 - (performance.now() - lastCapture)));
+    }, Math.max(delay, 112 - (performance.now() - lastCapture)));
   }
 
   function pageMoved(pageKey) {
     if (cache?.key === pageKey) cache = null;
-    if (key !== pageKey || !owner || !source || closing) return;
+    if (key !== pageKey || !owner || !source || closing || fallbackOnly) return;
     dirty = true;
     scheduleCapture();
   }
 
   function resetOpening() {
     clearTimeout(opening?.timer);
-    opening?.layer.removeAttribute('data-glass-opening');
+    opening?.surface.removeAttribute('data-glass-opening');
     opening = null;
   }
 
   function reveal() {
     if (!opening?.layoutReady || (!owner.classList.contains('glass-ready') && !opening.expired)) return;
+    fallbackOnly = !owner.classList.contains('glass-ready');
+    const from = opening.from;
     resetOpening();
-    enter(closedPane);
+    enter(from);
     owner.dispatchEvent(new Event('glass-reveal'));
   }
 
-  function clearSurface() {
+  function clearSurface(keepFrame = false) {
     motion?.cancel();
     motion = null;
     resetOpening();
@@ -543,7 +595,10 @@ const liquidGlass = (() => {
     owner = null;
     highlight = null;
     closing = false;
+    if (!keepFrame && frame?.live) frame.image.close();
     frame = null;
+    livePending = null;
+    fallbackOnly = false;
     source = null;
     releaseWhenIdle();
   }
@@ -584,11 +639,13 @@ const liquidGlass = (() => {
     enter(closed);
   }
 
-  function show(surface, pageKey, readFrame, ready) {
+  function show(surface, pageKey, readFrame, ready, liveExpected = false) {
     if (!surface) return hide();
     if (owner === surface && !closing) {
       if (key !== pageKey || Boolean(source) !== Boolean(readFrame)) {
         owner.classList.remove('glass-ready');
+        if (frame?.live) frame.image.close();
+        liveFrameAt = -Infinity;
         key = pageKey;
         source = readFrame;
         frame = source ? fresh(key) : null;
@@ -598,7 +655,7 @@ const liquidGlass = (() => {
       }
       return;
     }
-    let from = closed;
+    let from = surface.classList.contains('panel') ? closedPane : closed;
     const reopening = owner === surface && closing && key === pageKey;
     const sharedFrame = key === pageKey && source ? frame : null;
     if (reopening) {
@@ -611,19 +668,19 @@ const liquidGlass = (() => {
       motion = null;
       closing = false;
     } else {
-      clearSurface();
+      if (key !== pageKey) liveFrameAt = -Infinity;
+      clearSurface(Boolean(readFrame && sharedFrame));
       owner = surface;
       key = pageKey;
     }
     source = readFrame;
     if (ready && !reopening) {
-      const layer = owner.closest('#panel-overlay');
-      layer.setAttribute('data-glass-opening', '');
-      const pending = opening = { layer, layoutReady: false, expired: !source || renderer === null };
+      surface.setAttribute('data-glass-opening', '');
+      const pending = opening = { surface, from, layoutReady: false, expired: !source || renderer === null };
       pending.timer = setTimeout(() => {
         pending.expired = true;
         if (opening === pending) reveal();
-      }, 105);
+      }, 280);
       ready.then(() => {
         if (opening !== pending) return;
         pending.layoutReady = true;
@@ -637,15 +694,18 @@ const liquidGlass = (() => {
         resize.observe(owner);
       }
     }
-    if (!reopening) frame = source ? sharedFrame ?? fresh(key) : null;
+    if (!reopening) frame = source ? sharedFrame ?? fresh(key, liveExpected ? 100 : sampleAge) : null;
     if (source) {
       warm();
       if (frame) paint();
-      else if (request && request.key !== key) dirty = true;
+      else if (liveExpected || (request && request.key !== key)) {
+        dirty = true;
+        scheduleCapture(65);
+      }
       else prepare(key, source);
     }
     if (reopening || (!ready && !(surface instanceof HTMLDialogElement))) enter(from);
   }
 
-  return { show, replay, warm, prepare, setPage, pageMoved, animated, active: () => Boolean(owner), repaint: queueDraw };
+  return { show, replay, warm, prepare, setPage, pageMoved, live, animated, active: () => Boolean(owner), repaint: queueDraw };
 })();

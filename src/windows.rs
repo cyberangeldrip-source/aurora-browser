@@ -1462,6 +1462,89 @@ pub fn raise(view: &Webview) {
     });
 }
 
+struct GlassStream {
+    view: ICoreWebView2,
+    receiver: ICoreWebView2DevToolsProtocolEventReceiver,
+    token: i64,
+}
+
+thread_local! {
+    static GLASS_STREAM: RefCell<Option<GlassStream>> = const { RefCell::new(None) };
+}
+
+pub fn stop_glass_stream() {
+    let stream = GLASS_STREAM.with_borrow_mut(Option::take);
+    if let Some(stream) = stream {
+        unsafe {
+            let _ = stream
+                .receiver
+                .remove_DevToolsProtocolEventReceived(stream.token);
+            let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            let _ = stream.view.CallDevToolsProtocolMethod(
+                windows::core::w!("Page.stopScreencast"),
+                windows::core::w!("{}"),
+                &done,
+            );
+        }
+    }
+}
+
+pub fn start_glass_stream(view: &Webview, id: u32, bounds: [f64; 3], frames: tauri::ipc::Channel) {
+    use base64::Engine;
+    let app = view.app_handle().clone();
+    let _ = view.with_webview(move |platform| unsafe {
+        let Ok(view) = platform.controller().CoreWebView2() else { return };
+        let Ok(receiver) = view.GetDevToolsProtocolEventReceiver(windows::core::w!("Page.screencastFrame")) else { return };
+        let sender = view.clone();
+        let mut token = 0;
+        let mut last_sent = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut raw = PWSTR::null();
+            args.ParameterObjectAsJson(&mut raw)?;
+            let json = take_pwstr(raw);
+            #[derive(serde::Deserialize)]
+            struct Frame<'a> {
+                data: &'a str,
+                #[serde(rename = "sessionId")]
+                session: u32,
+            }
+            let Ok(frame) = serde_json::from_str::<Frame<'_>>(&json) else { return Ok(()) };
+            let ack = HSTRING::from(format!(r#"{{"sessionId":{}}}"#, frame.session));
+            let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            let _ = sender.CallDevToolsProtocolMethod(windows::core::w!("Page.screencastFrameAck"), &ack, &done);
+            let now = std::time::Instant::now();
+            if now.duration_since(last_sent).as_millis() < 12
+                || !app.state::<crate::core::store::AppState>().store_guard().active().is_some_and(|tab| tab.id == id && !tab.private)
+            {
+                return Ok(());
+            }
+            let mut body = Vec::with_capacity(24 + frame.data.len() * 3 / 4 + 3);
+            for value in bounds {
+                body.extend_from_slice(&value.to_le_bytes());
+            }
+            if base64::engine::general_purpose::STANDARD.decode_vec(frame.data, &mut body).is_ok() {
+                last_sent = now;
+                let _ = frames.send(tauri::ipc::InvokeResponseBody::Raw(body));
+            }
+            Ok(())
+        }));
+        if receiver.add_DevToolsProtocolEventReceived(&handler, &mut token).is_err() { return }
+        GLASS_STREAM.with_borrow_mut(|slot| {
+            *slot = Some(GlassStream { view: view.clone(), receiver, token });
+        });
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| {
+            if let Err(error) = result { eprintln!("Aurora: поток стекла WebView2: {error}"); }
+            Ok(())
+        }));
+        let _ = view.CallDevToolsProtocolMethod(
+            windows::core::w!("Page.startScreencast"),
+            windows::core::w!(r#"{"format":"jpeg","quality":77,"maxWidth":1440,"maxHeight":1080,"everyNthFrame":1}"#),
+            &done,
+        );
+    });
+}
+
 pub fn wait_page_scroll(view: &Webview, on_scroll: impl FnOnce(bool) + Send + 'static) {
     // Listen only while a visible glass surface requests frames. The listener
     // removes itself on scroll, timeout or navigation, without page IPC bindings.

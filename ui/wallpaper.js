@@ -11,7 +11,7 @@
   const photoUrl = new URL('aurora-glass.jpg', document.currentScript.src).href;
   const surfaceSelector = '.search-form, .shortcuts, .protection-stats, .section-head a, .back-link, .history-filter, .history-group, #history-message';
   const optical = () => !root.classList.contains('classic-glass');
-  const moving = () => canvas.dataset.enabled === 'true' && !canvas.hasAttribute('data-covered') && !reduce.matches;
+  const moving = () => canvas.dataset.enabled === 'true' && !reduce.matches;
   const vertex = `
     attribute vec2 corner;
     varying vec2 uv;
@@ -275,7 +275,7 @@
     invalidate();
   });
   reduce.addEventListener('change', start);
-  new MutationObserver(start).observe(canvas, { attributeFilter: ['data-enabled', 'data-covered'] });
+  new MutationObserver(start).observe(canvas, { attributeFilter: ['data-enabled'] });
   new MutationObserver(start).observe(root, { attributeFilter: ['data-theme', 'class', 'style'] });
   const historyList = document.getElementById('history-list');
   if (historyList) new MutationObserver(collect).observe(historyList, { childList: true });

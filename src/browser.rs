@@ -685,16 +685,3 @@ pub fn set_glass_material(app: &AppHandle, settings: &crate::core::model::Settin
         }
     }
 }
-
-pub fn set_page_covered(app: &AppHandle, covered: bool) {
-    let active = active_webview(app);
-    for view in home_webviews(app) {
-        let covered = covered
-            && active
-                .as_ref()
-                .is_some_and(|active| active.label() == view.label());
-        let _ = view.eval(format!(
-            "document.getElementById('live-wallpaper')?.toggleAttribute('data-covered', {covered})"
-        ));
-    }
-}

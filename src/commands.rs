@@ -498,9 +498,6 @@ pub fn set_ui_overlay(app: AppHandle, pixels: u32) -> Result<(), String> {
         state.ui_overlay.store(previous, Relaxed);
         return Err(error.to_string());
     }
-    if (previous == 10_000) != (pixels == 10_000) {
-        browser::set_page_covered(&app, pixels == 10_000);
-    }
     Ok(())
 }
 
@@ -542,6 +539,65 @@ pub struct PageWheel {
     dx: f64,
     dy: f64,
     modifiers: u8,
+}
+
+#[tauri::command]
+pub fn set_glass_stream(
+    app: AppHandle,
+    id: u32,
+    frames: tauri::ipc::Channel,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            crate::windows::stop_glass_stream();
+            if !handle
+                .state::<AppState>()
+                .store_guard()
+                .active()
+                .is_some_and(|tab| tab.id == id && !tab.private)
+            {
+                return;
+            }
+            let Ok((width, height, strip, _)) = layout::metrics(&handle) else {
+                return;
+            };
+            let Some(window) = handle.get_window("main") else {
+                return;
+            };
+            let Ok(chrome_top) = layout::chrome_top(&window, strip) else {
+                return;
+            };
+            if let Some(view) = browser::active_webview(&handle) {
+                crate::windows::start_glass_stream(
+                    &view,
+                    id,
+                    [width, height - strip, strip - chrome_top],
+                    frames,
+                );
+            }
+        })
+        .map_err(|error| error.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id, frames);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub fn stop_glass_stream(app: AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    return app
+        .run_on_main_thread(crate::windows::stop_glass_stream)
+        .map_err(|error| error.to_string());
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(())
+    }
 }
 
 #[tauri::command]

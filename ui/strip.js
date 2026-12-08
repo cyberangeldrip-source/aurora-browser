@@ -830,6 +830,23 @@ function glassPage() {
 let glassScrollWatch;
 let glassScrollPending = false;
 let glassScrollTimer;
+let glassStream;
+function streamGlass(pageKey) {
+  if (!isWindows || (glassStream?.key ?? null) === pageKey) return;
+  const previous = glassStream;
+  glassStream = null;
+  if (!pageKey) {
+    if (previous) core.invoke('stop_glass_stream').catch(() => {});
+    return;
+  }
+  const frames = new core.Channel();
+  const stream = glassStream = { key: pageKey, frames };
+  frames.onmessage = packet => {
+    if (glassStream === stream) liquidGlass.live(pageKey, packet);
+  };
+  core.invoke('set_glass_stream', { id: state.activeTabId, frames }).catch(() => {});
+}
+
 function watchGlassScroll(pageKey) {
   if (glassScrollWatch?.key === pageKey) return;
   clearTimeout(glassScrollTimer);
@@ -992,7 +1009,9 @@ function setLayer() {
     const { key, read } = glassPage();
     const glassSurface = surface ?? (tabPreview.hidden ? null : tabPreview);
     const useSnapshot = Boolean(glassSurface) && !dialog && glassSurface.id !== 'page-problem-card' && !glassSurface.hasAttribute('data-private');
-    liquidGlass.show(glassSurface, key, useSnapshot ? read : null, glassSurface === settingsPanel ? layoutReady : null);
+    const liveKey = useSnapshot && read && glassSurface !== tabPreview ? key : null;
+    streamGlass(liveKey);
+    liquidGlass.show(glassSurface, key, useSnapshot ? read : null, useSnapshot ? layoutReady : null, Boolean(liveKey));
     watchGlassScroll(useSnapshot && read && glassSurface !== tabPreview ? key : null);
   });
 }

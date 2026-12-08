@@ -131,9 +131,6 @@ pub mod layout {
         if let Some(view) = previous.and_then(|label| app.get_webview(&label)) {
             view.hide()?;
         }
-        if changed && state.ui_overlay.load(Relaxed) == 10_000 {
-            crate::browser::set_page_covered(app, true);
-        }
         position_chrome(app, width, strip, overlay, changed)
     }
 
@@ -213,6 +210,8 @@ fn run(launch: activation::Launch) -> tauri::Result<()> {
         onboarding::finish_onboarding,
         commands::set_ui_overlay,
         commands::glass_frame,
+        commands::set_glass_stream,
+        commands::stop_glass_stream,
         commands::wait_glass_scroll,
         commands::scroll_page_under_chrome,
         commands::toggle_bookmark,
