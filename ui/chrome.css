@@ -394,7 +394,7 @@ body.tab-dragging, body.tab-dragging #chrome * { cursor: grabbing !important; }
 #tab-bar-context.toolbar-context { --menu-top: calc(var(--tabs-h) + var(--tools-h) - 3px); }
 #address-context { --menu-top: calc(var(--tabs-h) + var(--tools-h) - 3px); }
 #page-context { width: min(315px, calc(100vw - 16px)); }
-#site-controls { --menu-top: calc(var(--strip-h) + 7px); width: min(350px, calc(100vw - 16px)); }
+#site-controls { --menu-top: calc(var(--strip-h) + 7px); width: min(382px, calc(100vw - 16px)); }
 #page-context .menu-items > button[aria-haspopup] svg:last-child { margin-inline-start: auto; }
 #site-controls:not([hidden]), #site-controls.glass-leaving[hidden] {
   display: flex !important; flex-direction: column; max-height: calc(100dvh - var(--menu-top) - 9px);
@@ -417,7 +417,10 @@ body.tab-dragging, body.tab-dragging #chrome * { cursor: grabbing !important; }
 .site-control-row, .site-controls-actions { display: grid; grid-template-columns: var(--site-control-columns); gap: 10px; }
 .site-control-row { align-items: center; min-height: 46px; padding-block: 5px; border-top: 1px solid var(--edge-faint); }
 .site-control-row > span { min-width: 0; line-height: 1.25; overflow-wrap: anywhere; }
-#site-controls .site-control-row select { width: 100%; min-width: 0; height: 36px; padding-block: 0; }
+#site-controls .site-control-row select {
+  width: 100%; min-width: 0; height: 36px; padding-block: 0;
+  white-space: nowrap; text-overflow: ellipsis;
+}
 .site-controls-actions { padding-block-start: 8px; border-top: 1px solid var(--edge-faint); }
 .site-controls-actions .pill { min-width: 0; min-height: 36px; padding: 5px 6px; font-size: .88em; overflow-wrap: anywhere; }
 #site-logins-button[hidden] + #site-data-clear { grid-column: 2; }
@@ -942,7 +945,8 @@ body:has(#panel-overlay:not([hidden])) #toast { top: auto; bottom: 12px; }
   .panel-body { padding-block: 15px 22px; }
 }
 @container (max-width: 700px) {
-  .settings-jump button { font-size: .83em; }
+  .settings-jump button { flex-direction: column; gap: 3px; padding: 4px 3px; font-size: .82em; }
+  .settings-jump button > span { overflow-wrap: normal; }
 }
 @container (max-width: 570px) {
   .settings-jump { grid-template-columns: repeat(6, minmax(0, 1fr)); }
