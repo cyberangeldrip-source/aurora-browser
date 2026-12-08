@@ -310,6 +310,12 @@ pub fn ensure_view(app: &AppHandle, tab: &Tab, start: &str) -> Result<Webview, S
         .incognito(tab.private);
     #[cfg(windows)]
     let builder = builder.browser_extensions_enabled(true);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let builder = if tab.private {
+        builder
+    } else {
+        builder.initialization_script(include_str!("../ui/store-install.js"))
+    };
     #[cfg(not(windows))]
     let builder = builder.on_page_load({
         let id = tab.id;

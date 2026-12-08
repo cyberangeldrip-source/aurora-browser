@@ -1008,7 +1008,8 @@ function setLayer() {
     const layoutReady = syncOverlay();
     const { key, read } = glassPage();
     const glassSurface = surface ?? (tabPreview.hidden ? null : tabPreview);
-    const useSnapshot = Boolean(glassSurface) && !dialog && glassSurface.id !== 'page-problem-card' && !glassSurface.hasAttribute('data-private');
+    const useSnapshot = Boolean(glassSurface) && (!dialog || dialog.hasAttribute('data-store-install'))
+      && glassSurface.id !== 'page-problem-card' && !glassSurface.hasAttribute('data-private');
     const liveKey = useSnapshot && read && glassSurface !== tabPreview ? key : null;
     streamGlass(liveKey);
     liquidGlass.show(glassSurface, key, useSnapshot ? read : null, useSnapshot ? layoutReady : null, Boolean(liveKey));
@@ -2621,6 +2622,7 @@ async function init() {
       event.listen('au://shortcut', (e) => dispatch(e.payload)),
       event.listen('au://site-ui', refreshSiteRequest),
       event.listen('au://find', e => updateFindStatus(e.payload)),
+      event.listen('au://store-install', ({ payload: [tab, id] }) => installFromStore(id, tab)),
     ]);
   } catch (error) {
     toast(error);

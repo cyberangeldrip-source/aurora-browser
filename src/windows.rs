@@ -176,16 +176,38 @@ unsafe fn attach_events(
     let starting_download = download_navigation.clone();
     let start_app = app.clone();
     view.add_NavigationStarting(
-        &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
             if let Some(args) = args {
+                let mut raw = PWSTR::null();
+                args.Uri(&mut raw)?;
+                let target = url::Url::parse(&take_pwstr(raw)).ok();
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                if let Some(intent) = target.as_ref().and_then(|target| {
+                    if !target.path().starts_with("/_aurora_install/") {
+                        return None;
+                    }
+                    let current = sender.as_ref().and_then(source);
+                    crate::chrome_store::store_install_intent(target, current.as_ref())
+                }) {
+                    args.SetCancel(true)?;
+                    if let Some(extension) = intent.filter(|_| {
+                        start_app
+                            .state::<crate::core::store::AppState>()
+                            .store_guard()
+                            .active()
+                            .is_some_and(|tab| tab.id == id && !tab.private)
+                    }) {
+                        browser::emit(&start_app, "au://store-install", (id, extension));
+                    }
+                    return Ok(());
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                let _ = sender;
                 let mut navigation_id = 0;
                 args.NavigationId(&mut navigation_id)?;
                 if starting_navigation.replace(navigation_id) != navigation_id {
                     starting_document.set(false);
                 }
-                let mut raw = PWSTR::null();
-                args.Uri(&mut raw)?;
-                let target = url::Url::parse(&take_pwstr(raw)).ok();
                 let probing = tab_close_pending(id);
                 if track_tab_close(id, target.as_ref(), navigation_id) {
                     return Ok(());

@@ -446,7 +446,7 @@ const liquidGlass = (() => {
     const tint = classic ? -1 : Number.parseFloat(style.getPropertyValue('--alpha'));
     const clear = owner.matches('#find-panel, #suggest, #tab-preview');
     const material = [tint, Number(root.dataset.theme === 'light'),
-      Number(classic ? blur === 0 : owner.classList.contains('panel')), Number(clear)];
+      Number(classic ? blur === 0 : owner.matches('.panel, [data-store-install]')), Number(clear)];
     const border = parseFloat(style.borderLeftWidth);
     const canvasBox = { left: box.left + border, top: box.top + border,
       width: box.width - 2 * border, height: box.height - 2 * border };

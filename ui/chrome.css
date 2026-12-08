@@ -786,6 +786,10 @@ dialog::backdrop { background: #09071924; }
 }
 .quick-dialog::before { mask-image: none; }
 .quick-dialog::backdrop { background: rgb(9 7 28 / .23); }
+.quick-dialog[data-store-install] #confirm-text {
+  color: var(--ink);
+  text-shadow: 0 1px 5px rgb(var(--panel-base) / .86);
+}
 .site-dialog-heading { display: flex; align-items: center; gap: 11px; }
 .site-dialog-heading > span { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border: 1px solid var(--edge); border-radius: 13px; background: var(--hover); }
 .site-dialog-heading svg { width: 18px; height: 18px; }
@@ -816,7 +820,7 @@ dialog::backdrop { background: #09071924; }
 .download-directory-choice #download-directory { flex: 1; min-width: 0; text-overflow: ellipsis; }
 .download-directory-choice button { flex: none; }
 .download-directory-choice > * { min-height: 34px; }
-:root:not(.no-motion) dialog[open] { animation: dialog-enter 220ms var(--glass-ease); }
+:root:not(.no-motion) dialog[open]:not([data-store-install]) { animation: dialog-enter 220ms var(--glass-ease); }
 @keyframes dialog-enter { from { opacity: 0; transform: translateY(5px) scale(.965); } }
 dialog h2 { margin-bottom: 8px; font-size: 1.14em; }
 dialog p { color: var(--muted); margin-bottom: 14px; }

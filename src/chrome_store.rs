@@ -99,6 +99,20 @@ fn store_id(input: &str) -> Option<String> {
     (id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte))).then_some(id)
 }
 
+pub fn store_install_intent(target: &Url, source: Option<&Url>) -> Option<Option<String>> {
+    let id = target.path().strip_prefix("/_aurora_install/")?;
+    if target.scheme() != "https" || target.host_str() != Some("chromewebstore.google.com") {
+        return None;
+    }
+    let allowed = target.port().is_none()
+        && target.username().is_empty()
+        && target.password().is_none()
+        && target.query().is_none()
+        && target.fragment().is_none()
+        && source.and_then(|url| store_id(url.as_str())).as_deref() == Some(id);
+    Some(allowed.then(|| id.to_owned()))
+}
+
 fn inspect_package(bytes: Vec<u8>, id: &str) -> Result<Package, String> {
     let signed = crx3::verify(
         &bytes,
@@ -679,6 +693,30 @@ pub async fn update_store_extensions(app: AppHandle) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_intent_is_bound_to_the_current_store_detail() {
+        let id = "jddgbeighonaipjikdnfdpiefhoomlae";
+        let target = Url::parse(&format!(
+            "https://chromewebstore.google.com/_aurora_install/{id}"
+        ))
+        .unwrap();
+        let detail = Url::parse(&format!(
+            "https://chromewebstore.google.com/detail/example/{id}?hl=ru"
+        ))
+        .unwrap();
+        assert_eq!(
+            store_install_intent(&target, Some(&detail)),
+            Some(Some(id.into()))
+        );
+        assert_eq!(store_install_intent(&target, None), Some(None));
+        let forged = Url::parse(&format!("https://example.org/detail/{id}")).unwrap();
+        assert_eq!(store_install_intent(&target, Some(&forged)), Some(None));
+        let other =
+            Url::parse("https://chromewebstore.google.com/detail/ddkjiahejlhfcafbddmgiahcphecmpfh")
+                .unwrap();
+        assert_eq!(store_install_intent(&target, Some(&other)), Some(None));
+    }
 
     #[test]
     fn store_links_are_scoped_to_google_and_valid_extension_ids() {

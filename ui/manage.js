@@ -303,14 +303,35 @@ $('extension-folder').addEventListener('click', async () => {
   const folder = await run('choose_extension_folder');
   if (typeof folder === 'string') $('extension-path').value = folder;
 });
-submitForm($('extension-store'), async () => {
-  const record = await run('inspect_store_extension', { input: $('extension-store-input').value });
-  if (!record?.id) return;
-  const permissions = record.permissions.length ? record.permissions.join('\n') : 'В манифесте не указаны дополнительные разрешения.';
-  const accepted = await confirmAction('Добавить расширение?', record.name + ' · ' + record.version + '\n\n' + permissions, 'Добавить');
-  const result = await run('install_store_extension', { id: record.id, accepted });
-  if (result && accepted) {
-    $('extension-store').reset();
-    await loadBrowserExtensions();
+let storeInstalling = false;
+async function installFromStore(input, tab) {
+  if (storeInstalling || confirmDialog.open || (tab && (state.activeTabId !== tab || state.private))) return;
+  storeInstalling = true;
+  const address = state.currentUrl;
+  const samePage = () => !tab || (state.activeTabId === tab && state.currentUrl === address && !state.private);
+  try {
+    if (tab) toast('Проверяем подпись и разрешения расширения…');
+    const record = await run('inspect_store_extension', { input });
+    if (!record?.id) return;
+    const permissions = record.permissions.length ? record.permissions.join('\n') : 'В манифесте не указаны дополнительные разрешения.';
+    let accepted = false;
+    if (samePage() && !confirmDialog.open) {
+      confirmDialog.setAttribute('data-store-install', '');
+      try {
+        accepted = await confirmAction('Добавить расширение?', record.name + ' · ' + record.version + '\n\n' + permissions, 'Добавить');
+      } finally {
+        confirmDialog.removeAttribute('data-store-install');
+      }
+    }
+    accepted &&= samePage();
+    const result = await run('install_store_extension', { id: record.id, accepted });
+    if (result && accepted) {
+      $('extension-store').reset();
+      await loadBrowserExtensions();
+      if (tab) toast('Расширение добавлено');
+    }
+  } finally {
+    storeInstalling = false;
   }
-});
+}
+submitForm($('extension-store'), () => installFromStore($('extension-store-input').value));
