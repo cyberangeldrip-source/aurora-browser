@@ -279,6 +279,22 @@ function renderTabs() {
   const list = $('tabs');
   const incoming = [];
   const known = new Map(Array.from(list.children, (node) => [node.dataset.groupKey ?? node.dataset.id, node]));
+  const animate = tabsRendered && liquidGlass.animated() && !tabDrag?.moving && !finishTabSettle;
+  const previous = new Map();
+  const layoutChanged = () => state.tabs.some(tab => {
+    const node = known.get(String(tab.id));
+    const hidden = Boolean(tab.group?.collapsed) && tab.id !== state.activeTabId;
+    return !node || node.hidden !== hidden || node.classList.contains('pinned-tab') !== Boolean(tab.pinned);
+  });
+  if (animate && (list.querySelectorAll('.tab').length !== state.tabs.length || layoutChanged())) {
+    const left = tabStrip.scrollLeft;
+    const right = left + tabStrip.clientWidth;
+    for (const node of known.values()) {
+      if (!node.hidden && node.offsetLeft < right && node.offsetLeft + node.offsetWidth > left) {
+        previous.set(node, node.offsetLeft - left);
+      }
+    }
+  }
   const groups = new Set();
   let index = 0;
   let visible = 0;
@@ -355,7 +371,15 @@ function renderTabs() {
   tabStrip.style.setProperty('--pinned-count', pinned);
   tabStrip.style.setProperty('--group-count', groups.size);
   if (!tabDrag?.moving && !finishTabSettle) revealTab(list.querySelector('.tab.active'));
-  if (tabsRendered && liquidGlass.animated() && !tabDrag?.moving) {
+  if (animate) {
+    for (const [node, x] of previous) {
+      if (!node.isConnected || node.hidden) continue;
+      const shift = x - node.offsetLeft + tabStrip.scrollLeft;
+      if (Math.abs(shift) < 1 || Math.abs(shift) > 240) continue;
+      node.animate([{ translate: shift + 'px' }, { translate: 'none' }], {
+        duration: 245, easing: 'cubic-bezier(.2,.82,.22,1)',
+      });
+    }
     for (const row of incoming.filter(row => !row.hidden)) {
       row.animate([{ opacity: 0, translate: '0 4px' }, { opacity: 1, translate: 'none' }], {
         duration: 185, easing: 'cubic-bezier(.18,.82,.24,1)',
@@ -1332,6 +1356,16 @@ function openSuggestion(match) {
   if (match.kind === 'tab') return selectTab(match.id);
   return navigate(match.url);
 }
+function suggestionText(tag, text, query) {
+  const label = document.createElement(tag);
+  const start = text.toLowerCase().indexOf(query.toLowerCase());
+  if (start < 0) label.textContent = text;
+  else {
+    const end = start + query.length;
+    label.append(text.slice(0, start), toText('mark', '', text.slice(start, end)), text.slice(end));
+  }
+  return label;
+}
 address.addEventListener('input', () => {
   hideSuggestions();
   const value = address.value.trim();
@@ -1353,7 +1387,7 @@ address.addEventListener('input', () => {
       option.setAttribute('aria-selected', 'false');
       const words = document.createElement('span');
       const subtitle = match.kind === 'tab' ? 'Перейти к вкладке · ' + displayUrl(match.url) : match.url;
-      words.append(toText('strong', '', match.title), toText('small', '', subtitle));
+      words.append(suggestionText('strong', match.title || match.url, value), suggestionText('small', subtitle, value));
       const glyph = match.kind === 'tab' ? 'external' : match.kind === 'bookmark' ? 'star' : 'history';
       option.append(icon(glyph), words);
       option.addEventListener('pointerdown', (event) => event.preventDefault());
@@ -1361,6 +1395,7 @@ address.addEventListener('input', () => {
       return option;
     }));
     suggest.hidden = false;
+    suggestions.scrollTop = 0;
     const bounds = $('omnibox').getBoundingClientRect();
     suggest.style.width = Math.min(innerWidth - 16, Math.max(bounds.width, 195)) + 'px';
     alignPopup(suggest, bounds.left);
@@ -1375,7 +1410,7 @@ $('omnibox').addEventListener('submit', (e) => {
   else navigate(address.value.trim());
 });
 address.addEventListener('keydown', (e) => {
-  if (!suggestionRows.length || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+  if (e.isComposing || !suggestionRows.length || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
   e.preventDefault();
   const length = suggestionRows.length;
   selectedSuggestion = e.key === 'ArrowDown'

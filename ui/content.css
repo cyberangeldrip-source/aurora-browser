@@ -290,3 +290,39 @@ dialog form div { display: flex; justify-content: end; gap: 7px; }
   .shortcuts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .history-row { gap: 8px; padding-inline: 7px; }
 }
+
+.search-form, .history-filter {
+  transition: box-shadow .22s var(--ease), border-color .2s var(--ease);
+}
+.history-filter:focus-within, .search-form:focus-within {
+  box-shadow: inset 0 1px rgb(255 255 255 / .4), 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent),
+    0 9px 26px -12px var(--accent);
+}
+.history-group h2 { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.history-group h2 span {
+  padding: 2px 8px; font-size: 12px; font-variant-numeric: tabular-nums; border-radius: 99px;
+  background: var(--fill); border: 1px solid var(--history-rim);
+}
+.history-row:focus-within { outline: 1px solid var(--history-rim); }
+.delete-button:is(:hover, :focus-visible) { color: #ffbad1; background: rgb(223 59 104 / .2); }
+[data-theme="light"] .delete-button:is(:hover, :focus-visible) { color: #86123c; }
+.shortcut .site-tile {
+  border-radius: 12px;
+  box-shadow: inset 0 1px rgb(255 255 255 / .36), inset 0 -1px var(--edge), 0 4px 9px rgb(9 12 39 / .15);
+}
+.site-tile, .site-tile img, .search-form button, .secondary, .delete-button {
+  transition: transform .24s cubic-bezier(.22,.86,.27,1.24), background-color .16s ease, box-shadow .2s ease;
+}
+.shortcut:is(:hover, :focus-visible) .site-tile {
+  transform: translateY(-2px) scale(1.08);
+  box-shadow: inset 0 1px rgb(255 255 255 / .56), 0 5px 13px -4px var(--accent);
+}
+.shortcut:active .site-tile, .search-form button:active, .delete-button:active { transform: scale(.9); }
+.secondary:active { transform: scale(.97); }
+.history-row:is(:hover, :focus-within) img { transform: scale(1.1); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.no-motion) .search-form:focus-within > svg { animation: search-focus .35s var(--ease); }
+  @keyframes search-focus {
+    40% { transform: translate(2px,-2px) scale(1.13) rotate(-12deg); }
+  }
+}

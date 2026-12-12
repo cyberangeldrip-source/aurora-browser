@@ -115,6 +115,10 @@ const historyList = document.getElementById('history-list');
 if (historyList) {
   const time = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit' });
   const date = new Intl.DateTimeFormat('ru', { dateStyle: 'long' });
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const recent = new Map([[date.format(today), 'Сегодня'], [date.format(yesterday), 'Вчера']]);
   const filter = document.getElementById('history-query');
   const message = document.getElementById('history-message');
   const clear = document.getElementById('clear-history');
@@ -136,7 +140,8 @@ if (historyList) {
       group = document.createElement('section');
       group.className = 'history-group';
       const heading = document.createElement('h2');
-      heading.textContent = formatted;
+      heading.textContent = recent.has(formatted) ? recent.get(formatted) + ' · ' + formatted : formatted;
+      heading.append(document.createElement('span'));
       group.append(heading);
       historyList.append(group);
     }
@@ -149,7 +154,9 @@ if (historyList) {
   function update() {
     let hasRows = false;
     for (const block of historyList.children) {
-      block.hidden = !block.querySelector('.history-row');
+      const count = block.childElementCount - 1;
+      block.hidden = count === 0;
+      block.querySelector('h2 span').textContent = count;
       hasRows ||= !block.hidden;
     }
     message.hidden = hasRows;
@@ -179,11 +186,22 @@ if (historyList) {
     const moveFocus = document.activeElement === button;
     button.disabled = true;
     if (await perform('remove-history', { id: button.dataset.remove })) {
-      const next = row.nextElementSibling ?? row.previousElementSibling;
+      if (!document.documentElement.classList.contains('no-motion') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const exit = row.animate([
+          { opacity: 1, transform: 'none', height: row.offsetHeight + 'px', minHeight: 0, overflow: 'hidden' },
+          { opacity: 0, transform: 'translateX(12px)', offset: .55 },
+          { opacity: 0, height: '0px', paddingBlock: '0px', minHeight: 0, overflow: 'hidden' },
+        ], { duration: 215, easing: 'ease-out' });
+        await exit.finished.catch(() => {});
+      }
+      const buttons = Array.from(historyList.querySelectorAll('.delete-button'));
+      const index = buttons.indexOf(button);
+      const next = buttons.slice(index + 1).find(item => !item.disabled)
+        ?? buttons.slice(0, index).findLast(item => !item.disabled);
       row.remove();
       update();
       if (moveFocus && document.activeElement === document.body) {
-        (next?.querySelector('.delete-button') ?? filter).focus();
+        (next ?? filter).focus();
       }
     } else {
       button.disabled = false;

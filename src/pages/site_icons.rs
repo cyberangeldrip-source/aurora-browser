@@ -19,7 +19,20 @@ fn builtin(url: &Url, light: bool) -> Option<&'static [u8]> {
         "ru.wikipedia.org" => include_bytes!("../../icons/sites/wikipedia.png"),
         "habr.com" => include_bytes!("../../icons/sites/habr.png"),
         "vk.com" | "m.vk.com" | "vk.ru" => include_bytes!("../../icons/sites/vk.png"),
-        "web.telegram.org" => include_bytes!("../../icons/sites/telegram.png"),
+        "web.telegram.org" | "telegram.org" | "t.me" => {
+            include_bytes!("../../icons/sites/telegram.png")
+        }
+        "mail.google.com" | "gmail.com" => include_bytes!("../../icons/sites/mail.google.com.png"),
+        "translate.google.com" | "translate.google.ru" => {
+            include_bytes!("../../icons/sites/translate.google.com.png")
+        }
+        "avito.ru" | "m.avito.ru" => include_bytes!("../../icons/sites/avito.ru.png"),
+        "rutracker.org" | "rutracker.net" => include_bytes!("../../icons/sites/rt.png"),
+        "tracker.gg" | "valorant.tracker.gg" => include_bytes!("../../icons/sites/tracker.gg.png"),
+        "dota2protracker.com" => include_bytes!("../../icons/sites/dota2protracker.com.png"),
+        "dotabuff.com" | "ru.dotabuff.com" => include_bytes!("../../icons/sites/dotabuff.com.png"),
+        "opendota.com" => include_bytes!("../../icons/sites/opendota.com.png"),
+        "stratz.com" => include_bytes!("../../icons/sites/stratz.com.png"),
         "rust-lang.org" if light => include_bytes!("../../icons/sites/rust.png"),
         "rust-lang.org" => include_bytes!("../../icons/sites/rust-dark.png"),
         "music.yandex.ru" => include_bytes!("../../icons/sites/yandex-music.png"),
@@ -80,12 +93,15 @@ pub fn store(path: &Path, bytes: &[u8]) {
         return;
     }
     let _guard = WRITER.lock().unwrap_or_else(|error| error.into_inner());
-    if path.is_file() {
+    let existing = read_icon(path);
+    if existing.as_deref() == Some(bytes) {
         return;
     }
     if let Some(dir) = path.parent() {
         if std::fs::create_dir_all(dir).is_ok() {
-            let _ = crate::core::store::write_file(path, bytes);
+            if crate::core::store::write_file(path, bytes).is_err() || existing.is_some() {
+                return;
+            }
             if let Ok(entries) = std::fs::read_dir(dir) {
                 let mut cached: Vec<_> = entries
                     .flatten()

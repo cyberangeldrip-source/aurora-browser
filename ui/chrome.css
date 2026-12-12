@@ -1054,3 +1054,66 @@ body:has(#panel-overlay:not([hidden])) #toast { top: auto; bottom: 12px; }
 :root:not(.classic-glass) :is(.pill.action-primary, .tab.active, .panel-sidebar button[aria-current="true"]):hover {
   box-shadow: inset 0 1px var(--light-rim), inset 0 -1px var(--glass-return), 0 4px 12px -5px var(--glass-shadow);
 }
+
+/* Активная вкладка и клавиатурное выделение */
+.tab.active .tab-title { font-weight: 600; }
+.tab.active:not(.grouped-tab) {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--edge));
+  background: linear-gradient(128deg, color-mix(in srgb, var(--accent) 19%, var(--fill)), var(--fill));
+}
+.tab.pinned-tab:not(.active) { background: var(--fill); border-color: var(--edge-faint); }
+.tab.pinned-tab:hover::before { opacity: .8; }
+.tab-close:hover { background: color-mix(in srgb, #f56983 25%, var(--hover)); }
+#omnibox, .settings-search, .filter-input {
+  transition: border-color .2s var(--glass-ease), box-shadow .22s var(--glass-ease);
+}
+:root:not(.classic-glass) #omnibox:focus-within,
+:root:not(.classic-glass) .settings-search:focus-within {
+  border-color: var(--accent-text);
+  box-shadow: inset 0 1px var(--light-rim), 0 0 0 2px var(--accent-soft), 0 4px 14px -5px var(--accent);
+}
+.suggestion { border-radius: 13px; }
+.suggestion mark {
+  color: var(--ink); background: var(--accent-soft); border-radius: 3px; font-weight: 650;
+}
+.suggestion[aria-selected="true"], .settings-section .setting-row:focus-within {
+  background: linear-gradient(108deg, var(--accent-soft), var(--fill));
+  box-shadow: inset 3px 0 var(--accent-text);
+}
+.suggestion[aria-selected="true"] > svg { color: var(--accent-text); }
+.suggestion[aria-selected="true"]::after { content: "↵"; color: var(--accent-text); font-size: 1.15em; }
+.settings-section .setting-row { transition: background-color .16s ease, box-shadow .18s ease; }
+.setting-slider [data-range-for] { font-variant-numeric: tabular-nums; }
+.setting-slider:focus-within [data-range-for] { color: var(--accent-text); }
+input[type="range"]:is(:hover, :focus-visible)::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px var(--accent-soft), 0 2px 6px #090c2755, inset 0 1px #fff;
+}
+.switch:enabled:hover { border-color: var(--accent-text); }
+.switch:enabled:active::before { width: 17px; }
+.switch:checked:enabled:active::before { transform: translateX(10px); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.no-motion) .tab.active .favicon { animation: tab-select .32s var(--glass-ease); }
+  @keyframes tab-select {
+    0% { transform: scale(.8); }
+    55% { transform: translateY(-1px) scale(1.12); }
+  }
+  .bookmark-chip .favicon, .settings-jump svg, .pill svg, .tab-close svg, .icon-button svg {
+    transition: transform .24s cubic-bezier(.2,.82,.24,1.35);
+  }
+  .bookmark-chip:hover .favicon, .settings-jump button:hover svg, .pill:hover:enabled svg {
+    transform: translateY(-1px) scale(1.08);
+  }
+  .icon-button:active:enabled svg, .bookmark-chip:active .favicon, .tab-close:active svg { transform: scale(.82); }
+  .add-tab:hover svg { transform: rotate(90deg); }
+  .pill, .settings-jump button, .panel-sidebar button, .bookmark-chip, .suggestion {
+    transition: scale .17s var(--glass-ease), background-color .14s ease, border-color .16s ease;
+  }
+  :is(.pill, .settings-jump button, .panel-sidebar button, .bookmark-chip):enabled:active { scale: .96; }
+  .suggestion:active { scale: .99; }
+  .switch::before { transition: transform .24s cubic-bezier(.22,.85,.25,1.2), width .15s ease; }
+  :root:not(.no-motion) input[type="range"]::-webkit-slider-thumb {
+    transition: transform .18s var(--glass-ease), box-shadow .18s ease;
+  }
+  input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2); }
+}
