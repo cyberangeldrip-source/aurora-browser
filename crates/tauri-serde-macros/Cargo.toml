@@ -1,0 +1,8 @@
+[package]
+name = "serde_with"
+version = "3.25.0+aurora.macros"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_with_macros = "=3.25.0"

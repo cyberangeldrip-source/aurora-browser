@@ -1,24 +1,24 @@
 [package]
 name = "aurora-browser"
-version = "1.16.0"
+version = "1.16.1"
 description = "Aurora — быстрый стеклянный браузер с Rust-ядром"
 authors = ["Aurora Browser"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.92"
 
 [build-dependencies]
-tauri-build = { version = "2.7", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
-tauri = { version = "2.12", features = ["wry", "unstable", "devtools"] }
+tauri = { version = "2.13", features = ["wry", "unstable", "devtools"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 url = "2"
 getrandom = "0.4"
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 lz4_flex = "0.12"
-scraper = "0.24"
+scraper = { version = "0.29", default-features = false }
 csv = "1.4"
 zeroize = { version = "1.8", features = ["derive"] }
 notify = "8.2"
@@ -41,6 +41,11 @@ semver = "1"
 sha2 = "0.10"
 tempfile = "3"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# tauri-utils only imports skip_serializing_none. Use the upstream macro
+# directly without resolving serde_with's unused optional chrono integration.
+[patch.crates-io]
+serde_with = { path = "crates/tauri-serde-macros" }
 
 [features]
 # по умолчанию ничего лишнего — бинарник остаётся маленьким и быстрым
