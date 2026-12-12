@@ -174,6 +174,10 @@ fn find_release() -> io::Result<Option<Release>> {
     Ok(newer(&release.manifest).then_some(release))
 }
 
+fn digest_hex(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn verify_payload(
     manifest: &Manifest,
     mut input: impl Read,
@@ -197,7 +201,7 @@ fn verify_payload(
         progress(received);
     }
     if received != manifest.bytes
-        || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&manifest.sha256)
+        || !digest_hex(&hash.finalize()).eq_ignore_ascii_case(&manifest.sha256)
     {
         return Err(invalid(
             "Содержимое файла обновления не совпадает с подписанным релизом",
@@ -366,7 +370,7 @@ mod tests {
             platform: PLATFORM.into(),
             notes: "Test".into(),
             bytes: data.len() as u64,
-            sha256: format!("{:x}", Sha256::digest(data)),
+            sha256: "9b89025ce7a6d932b28f6e15132a70d402f723874a425e9b4c7cc3b179fa66ce".into(),
         };
         let mut saved = Vec::new();
         verify_payload(&manifest, &data[..], &mut saved, |_| {}).unwrap();

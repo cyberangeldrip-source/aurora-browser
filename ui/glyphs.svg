@@ -4,6 +4,11 @@
   <symbol id="reload" viewBox="0 0 24 24"><path d="M19 10a7.5 7.5 0 1 0 .1 4M19 5v5h-5"/></symbol>
   <symbol id="home" viewBox="0 0 24 24"><path d="m3.5 11 8.5-7 8.5 7M5.5 9.5V19a1 1 0 0 0 1 1H10v-5h4v5h3.5a1 1 0 0 0 1-1V9.5"/></symbol>
   <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  <symbol id="close-others" viewBox="0 0 24 24"><rect x="9" y="5" width="6" height="14" rx="1.5"/><path d="m2 10 4 4m0-4-4 4m16-4 4 4m0-4-4 4"/></symbol>
+  <symbol id="close-right" viewBox="0 0 24 24"><rect x="3" y="5" width="8" height="14" rx="2"/><path d="m15 9 6 6m0-6-6 6"/></symbol>
+  <symbol id="close-group" viewBox="0 0 24 24"><rect x="3" y="7" width="14" height="14" rx="2"/><path d="M7 3h12a2 2 0 0 1 2 2v12M8 12l4 4m0-4-4 4"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8m-8 4h5"/></symbol>
   <symbol id="trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6.5 7l.8 11.6a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4L17.5 7M10 10.5v5.5m4-5.5V16"/></symbol>
   <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 5a2 2 0 0 0-2-1H6a2 2 0 0 0-2 2v8a2 2 0 0 0 1 2"/></symbol>
   <symbol id="cut" viewBox="0 0 24 24"><circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M8 8.5 20 18M8 15.5 20 6"/></symbol>

@@ -116,10 +116,7 @@ pub fn store_install_intent(target: &Url, source: Option<&Url>) -> Option<Option
 fn inspect_package(bytes: Vec<u8>, id: &str) -> Result<Package, String> {
     let signed = crx3::verify(
         &bytes,
-        &crx3::Policy {
-            required_keys: &[crx3::WEBSTORE_PUBLISHER_KEY_HASH],
-            any_of: &[],
-        },
+        &crx3::Policy::new().required_keys(&[crx3::WEBSTORE_PUBLISHER_KEY_HASH]),
     )
     .map_err(|error| format!("Подпись Chrome Web Store не прошла проверку: {error}"))?;
     if signed.id != id || signed.diff {

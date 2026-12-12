@@ -537,7 +537,7 @@ function openTabContext(row, pointerX, groupMenu = false) {
     });
     items.push(document.createElement('hr'));
     item('Разгруппировать вкладки', 'group', groupAction('ungroup'));
-    item('Закрыть группу', 'close', native('close_group'), true);
+    item('Закрыть группу', 'close-group', native('close_group'), true);
   } else {
     if (id !== state.activeTabId) item('Перейти к вкладке', 'arrow', () => { closeLayer(); selectTab(id); });
     item('Обновить', 'reload', native('reload'));
@@ -561,8 +561,8 @@ function openTabContext(row, pointerX, groupMenu = false) {
     if (tab.group) item('Убрать из группы', 'minus', groupAction('remove'));
     items.push(document.createElement('hr'));
     item('Закрыть вкладку', 'close', () => { closeLayer(); closeTab(id); }, true);
-    if (state.tabs.some(other => other.id !== id && !other.pinned)) item('Закрыть другие вкладки', 'close', native('close_others'));
-    if (state.tabs.slice(state.tabs.indexOf(tab) + 1).some(other => !other.pinned)) item('Закрыть вкладки справа', 'close', native('close_right'));
+    if (state.tabs.some(other => other.id !== id && !other.pinned)) item('Закрыть другие вкладки', 'close-others', native('close_others'));
+    if (state.tabs.slice(state.tabs.indexOf(tab) + 1).some(other => !other.pinned)) item('Закрыть вкладки справа', 'close-right', native('close_right'));
   }
   tabContext.setAttribute('aria-label', groupMenu && tab.group ? 'Действия с группой вкладок' : 'Действия с вкладкой');
   presentBarContext(tabContext, items, pointerX, anchor);
@@ -1151,7 +1151,9 @@ function renderDownloadRows(items) {
       const meta = toText('div', 'download-meta', '');
       meta.append(toText('span', 'download-status', ''), toText('span', 'item-subtitle download-size', ''));
       text.append(toText('strong', 'item-title', ''), meta, meter, toText('p', 'download-error', ''));
-      row.append(text, toText('div', 'download-actions', ''));
+      const file = toText('span', 'download-file', '');
+      file.setAttribute('aria-hidden', 'true');
+      row.append(file, text, toText('div', 'download-actions', ''));
     }
     known.delete(item.id);
     if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
@@ -1161,11 +1163,18 @@ function renderDownloadRows(items) {
         && previous.can_resume === item.can_resume && previous.source_page === item.source_page) return;
     downloadSnapshots.set(row, item);
     const title = row.querySelector('.item-title');
-    title.textContent = title.title = item.name;
+    if (!previous || previous.name !== item.name) {
+      title.textContent = title.title = item.name;
+      const extension = item.name.match(/\.([a-z0-9]{1,4})$/i)?.[1];
+      row.querySelector('.download-file').replaceChildren(extension?.toUpperCase() ?? icon('file'));
+    }
     const status = downloadLabels[item.status] ?? item.status;
     row.dataset.status = item.status;
     row.classList.toggle('download-draggable', isWindows && item.status === 'complete');
-    row.querySelector('.download-status').textContent = status;
+    const active = item.status === 'running' || item.status === 'paused';
+    row.querySelector('.download-status').textContent = active && item.total > 0
+      ? status + ' ' + Math.min(100, Math.floor(item.received * 100 / item.total)) + ' %'
+      : status;
     const size = item.total > 0 && item.status !== 'complete'
       ? formatBytes(item.received) + ' из ' + formatBytes(item.total)
       : item.received ? formatBytes(item.received) : '';
@@ -1174,7 +1183,7 @@ function renderDownloadRows(items) {
     error.textContent = item.error ?? '';
     error.hidden = !item.error;
     const meter = row.querySelector('progress');
-    meter.hidden = item.status !== 'running' && item.status !== 'paused';
+    meter.hidden = !active;
     if (item.total > 0) {
       meter.max = item.total;
       meter.value = Math.min(item.received, item.total);
@@ -1206,6 +1215,11 @@ function renderDownloadRows(items) {
             else refreshDownloads();
           }
         })));
+      if (item.status === 'complete' && isWindows) {
+        const open = controls.firstElementChild;
+        open.classList.add('download-open');
+        open.append(toText('span', '', 'Открыть'));
+      }
       if (restoreFocus && !downloads.hidden) (controls.firstElementChild ?? $('downloads-folder')).focus({ preventScroll: true });
     }
   });
