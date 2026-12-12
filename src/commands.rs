@@ -1383,7 +1383,11 @@ pub fn window_ctl(app: AppHandle, action: &str) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            window.set_fullscreen(!window.is_fullscreen().unwrap_or_default())
+            window.is_fullscreen().and_then(|current| {
+                window.set_fullscreen(!current)?;
+                state.manual_fullscreen.store(!current, Relaxed);
+                Ok(())
+            })
         }
         "close" => window.close(),
         _ => return Err("Неизвестная команда окна".into()),

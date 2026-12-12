@@ -28,9 +28,11 @@ const glassProfile = `
     float stroke = 1.0 - smoothstep(0.45, 1.9, depth);
     float innerRim = (depth - 2.5) / 2.8;
     float bevelLight = exp(-innerRim * innerRim);
+    float glint = interaction * (1.0 - smoothstep(0.0, 7.0, depth));
     color *= 1.0 - (0.025 + 0.055 * lower) * bevelLight;
     color = mix(color, vec3(0.77, 0.90, 1.0), brightness * upper * bevelLight * 0.17);
+    color = mix(color, vec3(0.86, 0.94, 1.0), glint * 0.14);
     return mix(color, vec3(0.94, 0.97, 1.0),
-               stroke * (0.11 + 0.47 * upper + 0.17 * lower + 0.21 * interaction));
+               stroke * (0.11 + 0.47 * upper + 0.17 * lower + 0.22 * interaction));
   }
 `;

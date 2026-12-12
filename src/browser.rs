@@ -236,12 +236,12 @@ pub fn media_fullscreen(app: &AppHandle, tab_id: u32, entering: bool) {
         if state.store_guard().tabs.active_id != tab_id {
             return;
         }
-        if state.media_fullscreen.swap(tab_id, Relaxed) == 0 {
-            state
-                .pre_media_fullscreen
-                .store(window.is_fullscreen().unwrap_or_default(), Relaxed);
+        // Tauri also enters fullscreen on the native WebView2 event, before
+        // this deferred callback. Only an explicit F11 action counts as manual.
+        state.media_fullscreen.store(tab_id, Relaxed);
+        if window.set_fullscreen(true).is_err() {
+            state.media_fullscreen.store(0, Relaxed);
         }
-        let _ = window.set_fullscreen(true);
     } else {
         if tab_id == 0
             || state
@@ -251,7 +251,7 @@ pub fn media_fullscreen(app: &AppHandle, tab_id: u32, entering: bool) {
         {
             return;
         }
-        let _ = window.set_fullscreen(state.pre_media_fullscreen.load(Relaxed));
+        let _ = window.set_fullscreen(state.manual_fullscreen.load(Relaxed));
     }
     let _ = layout::relayout(app);
     sync(app);

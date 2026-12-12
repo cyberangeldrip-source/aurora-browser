@@ -7,6 +7,20 @@
 ||js.sentry-cdn.com^
 ||d2wy8f7a9ursnm.cloudfront.net^
 
+! Dedicated ad playlists and standalone commercial clips inside embedded players.
+/vast.xml^$xmlhttprequest,media
+/vmap.xml^$xmlhttprequest,media
+/vast.php^$xmlhttprequest
+/vpaid.xml^$xmlhttprequest
+/preroll.xml^$xmlhttprequest
+/preroll.mp4^$media,xmlhttprequest
+/preroll.m3u8^$media,xmlhttprequest
+/midroll.mp4^$media,xmlhttprequest
+/postroll.mp4^$media,xmlhttprequest
+/video-ads/vast^$xmlhttprequest
+/ads/vmap^$xmlhttprequest
+/ads/vast^$xmlhttprequest
+
 ! Habr injects its own advertising placements into the page after load.
 habr.com##.fixed-banner-wrapper
 habr.com##.container-wrapper:has(> .container > .inner .banner > .inner > .advertising-info)

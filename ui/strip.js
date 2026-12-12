@@ -622,11 +622,15 @@ function revealTab(tab) {
   else if (right > visibleRight) tabStrip.scrollLeft = right - tabStrip.clientWidth + 2;
 }
 
-tabStrip.addEventListener('wheel', (e) => {
-  if (tabStrip.scrollWidth <= tabStrip.clientWidth || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-  e.preventDefault();
-  tabStrip.scrollLeft += e.deltaY;
-}, { passive: false });
+for (const track of [tabStrip, $('bookmark-strip'), $('pinned-extensions'), panel.querySelector('.panel-sidebar')]) {
+  track.addEventListener('wheel', e => {
+    if (e.ctrlKey || track.scrollWidth <= track.clientWidth || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    e.preventDefault();
+    const unit = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 32 :
+      e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? track.clientWidth : 1;
+    track.scrollLeft += e.deltaY * unit;
+  }, { passive: false });
+}
 tabList.addEventListener('auxclick', (e) => {
   if (e.button === 1) {
     const row = e.target.closest('.tab');
@@ -872,7 +876,14 @@ async function waitGlassScroll() {
     }
   }
 }
-document.addEventListener('visibilitychange', waitGlassScroll);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    streamGlass(null);
+    watchGlassScroll(null);
+  } else if (currentOverlay) {
+    setLayer();
+  }
+});
 const reloadFrame = $('reload-frame');
 let reloadTransition;
 let reloadTimer;
@@ -1010,10 +1021,10 @@ function setLayer() {
     const glassSurface = surface ?? (tabPreview.hidden ? null : tabPreview);
     const useSnapshot = Boolean(glassSurface) && (!dialog || dialog.hasAttribute('data-store-install'))
       && glassSurface.id !== 'page-problem-card' && !glassSurface.hasAttribute('data-private');
-    const liveKey = useSnapshot && read && glassSurface !== tabPreview ? key : null;
+    const liveKey = useSnapshot && read && glassSurface !== tabPreview && !document.hidden ? key : null;
     streamGlass(liveKey);
     liquidGlass.show(glassSurface, key, useSnapshot ? read : null, useSnapshot ? layoutReady : null, Boolean(liveKey));
-    watchGlassScroll(useSnapshot && read && glassSurface !== tabPreview ? key : null);
+    watchGlassScroll(liveKey);
   });
 }
 function hideSuggestions() {
@@ -1084,6 +1095,7 @@ const downloadLabels = {
 };
 let downloadTimer;
 let downloadRequest = 0;
+const downloadSnapshots = new WeakMap();
 
 function formatBytes(bytes) {
   const unit = Math.min(3, Math.floor(Math.log(Math.max(1, bytes)) / Math.log(1024)));
@@ -1113,6 +1125,12 @@ function renderDownloadRows(items) {
       row.append(text, toText('div', 'download-actions', ''));
     }
     known.delete(item.id);
+    if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
+    const previous = downloadSnapshots.get(row);
+    if (previous && previous.status === item.status && previous.received === item.received
+        && previous.total === item.total && previous.name === item.name && previous.error === item.error
+        && previous.can_resume === item.can_resume && previous.source_page === item.source_page) return;
+    downloadSnapshots.set(row, item);
     const title = row.querySelector('.item-title');
     title.textContent = title.title = item.name;
     const status = downloadLabels[item.status] ?? item.status;
@@ -1161,7 +1179,6 @@ function renderDownloadRows(items) {
         })));
       if (restoreFocus && !downloads.hidden) (controls.firstElementChild ?? $('downloads-folder')).focus({ preventScroll: true });
     }
-    if (list.children[index] !== row) list.insertBefore(row, list.children[index] ?? null);
   });
   for (const row of known.values()) row.remove();
 }
@@ -1395,6 +1412,7 @@ function updateSettingsSection() {
 }
 $('panel-body').addEventListener('scroll', updateSettingsSection, { passive: true });
 function filterSettings() {
+  $('panel-body').scrollTop = 0;
   const words = $('settings-filter').value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   let visible = 0;
   for (const section of settingsSections) {
@@ -1528,6 +1546,8 @@ function changeSetting(name, value, persist, field) {
   const revision = ++latestSave;
   const snapshot = settingsDraft;
   settingsQueue = settingsQueue.then(async () => {
+    // Each queued snapshot already includes all previously edited fields.
+    if (revision !== latestSave) return;
     const saved = await run('save_settings', { settings: snapshot });
     if (saved) {
       const moved = saved.compact !== state.settings.compact || saved.show_tab_row !== state.settings.show_tab_row || saved.show_bookmark_bar !== state.settings.show_bookmark_bar;
@@ -1537,6 +1557,7 @@ function changeSetting(name, value, persist, field) {
     if (revision === latestSave && settingsDraft === snapshot) {
       settingsDraft = null;
       applySettings(state.settings);
+      if (!saved) renderPinnedExtensions();
     }
   });
 }
@@ -2244,13 +2265,6 @@ $('bookmark-strip').addEventListener('scroll', () => {
   if (anchor.right <= strip.left || anchor.left >= strip.right) dismissLayer();
   else alignPopup(bookmarkMenu, Math.max(strip.left, anchor.left));
 });
-$('bookmark-strip').addEventListener('wheel', e => {
-  const track = e.currentTarget;
-  if (track.scrollWidth > track.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-    e.preventDefault();
-    track.scrollLeft += e.deltaY;
-  }
-}, { passive: false });
 
 async function loadPlugins() {
   const records = await run('plugins_list');

@@ -39,7 +39,10 @@ pub struct Downloads {
 
 impl Downloads {
     pub fn from_saved(mut entries: Vec<Download>) -> Self {
-        entries.retain(|item| !item.private && item.id != 0 && item.id != u64::MAX);
+        let mut ids = std::collections::HashSet::new();
+        entries.retain(|item| {
+            !item.private && item.id != 0 && item.id != u64::MAX && ids.insert(item.id)
+        });
         entries.truncate(HISTORY_LIMIT);
         for item in &mut entries {
             if matches!(item.status, Status::Running | Status::Paused) {
@@ -83,13 +86,15 @@ impl Downloads {
     }
 
     fn trim(&mut self) {
-        let mut recent = 0;
+        // A private session must not evict records from the saved history.
+        let mut counts = [0; 2];
         self.entries.retain(|item| {
             if item.can_resume || matches!(item.status, Status::Running | Status::Paused) {
                 return true;
             }
-            recent += 1;
-            recent <= HISTORY_LIMIT
+            let count = &mut counts[usize::from(item.private)];
+            *count += 1;
+            *count <= HISTORY_LIMIT
         });
     }
 
@@ -175,6 +180,20 @@ fn file_name(path: &Path) -> String {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_downloads_do_not_evict_public_history() {
+        let mut downloads = Downloads::from_saved(Vec::new());
+        for private in [false, true] {
+            for _ in 0..=HISTORY_LIMIT {
+                let id = downloads.start("video.mp4".into(), None, private, None);
+                downloads.update(id, Status::Complete, false, None, None);
+            }
+        }
+        assert_eq!(downloads.visible(true).len(), HISTORY_LIMIT);
+        assert_eq!(downloads.persisted().len(), HISTORY_LIMIT);
+        assert!(downloads.persisted().iter().all(|item| !item.private));
+    }
 
     #[test]
     fn download_source_pages_remain_session_only() {

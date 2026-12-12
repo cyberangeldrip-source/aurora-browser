@@ -155,6 +155,7 @@ submitForm($('vault-save'), async () => {
 $('browser-extension-card').hidden = !isWindows;
 const extensionLoads = new WeakMap();
 let extensionRecords = [];
+let extensionRevision = 0;
 function extensionIcon(record) {
   if (!record.icon) return null;
   const image = document.createElement('img');
@@ -162,10 +163,20 @@ function extensionIcon(record) {
   image.src = record.icon;
   image.alt = '';
   image.draggable = false;
+  image.addEventListener('error', () => {
+    const fallback = icon('extension');
+    fallback.classList.add('extension-icon');
+    image.replaceWith(fallback);
+  }, { once: true });
   return image;
 }
 function renderPinnedExtensions() {
   const strip = $('pinned-extensions');
+  if (state.private) {
+    strip.hidden = true;
+    strip.replaceChildren();
+    return;
+  }
   const ids = (settingsDraft ?? state.settings)?.pinned_extensions ?? [];
   strip.replaceChildren(...ids.map(id => extensionRecords.find(record => record.id === id && record.enabled)).filter(Boolean).map(record => {
     const node = button(record.name, '', 'icon-button', () => openExtension(record, node));
@@ -174,7 +185,7 @@ function renderPinnedExtensions() {
     else node.textContent = Array.from(record.name.trim())[0]?.toUpperCase() ?? '·';
     return node;
   }));
-  strip.hidden = !strip.children.length || Boolean(state.private);
+  strip.hidden = !strip.children.length;
 }
 function openExtension(record, trigger = $('extensions-button')) {
   if (!record.has_popup) return openPanel('plugins');
@@ -189,7 +200,7 @@ async function loadBrowserExtensions(list = $('browser-extensions'), quick = fal
   if (!isWindows) return;
   $('extension-store').hidden = !state.meta?.chromeStore;
   $('extension-update').hidden = !state.meta?.chromeStore;
-  const request = {};
+  const request = ++extensionRevision;
   extensionLoads.set(list, request);
   const records = await run('browser_extensions', { action: 'list', value: '' });
   if (extensionLoads.get(list) !== request) return;
@@ -197,8 +208,10 @@ async function loadBrowserExtensions(list = $('browser-extensions'), quick = fal
     list.replaceChildren(toText('p', 'muted', 'Расширения недоступны в текущем окружении WebView2.'));
     return;
   }
-  extensionRecords = records;
-  renderPinnedExtensions();
+  if (request === extensionRevision) {
+    extensionRecords = records;
+    renderPinnedExtensions();
+  }
   const visible = quick ? records.filter(record => record.enabled) : records;
   list.replaceChildren(...visible.map(record => {
     const row = toText('div', 'item extension-item', '');
@@ -254,7 +267,11 @@ async function loadBrowserExtensions(list = $('browser-extensions'), quick = fal
     row.append(enabled);
     const remove = button('Удалить расширение', 'trash', 'icon-button action-danger', async () => {
       if (await confirmAction('Удалить расширение?', record.name, 'Удалить', 'danger')) {
-        await run('browser_extensions', { action: 'remove', value: record.id });
+        const removed = await run('browser_extensions', { action: 'remove', value: record.id });
+        const pins = (settingsDraft ?? state.settings)?.pinned_extensions ?? [];
+        if (removed && pins.includes(record.id)) {
+          changeSetting('pinned_extensions', pins.filter(id => id !== record.id), true);
+        }
         await loadBrowserExtensions();
       }
     });
@@ -266,11 +283,14 @@ async function loadBrowserExtensions(list = $('browser-extensions'), quick = fal
 let pinnedExtensionRetry;
 async function syncPinnedExtensions(retry = false) {
   clearTimeout(pinnedExtensionRetry);
-  if (!isWindows || !(state.settings?.pinned_extensions?.length)) return renderPinnedExtensions();
+  if (!isWindows || state.private || !state.settings?.pinned_extensions?.length) return renderPinnedExtensions();
+  const revision = ++extensionRevision;
   try {
-    extensionRecords = await core.invoke('browser_extensions', { action: 'list', value: '' });
+    const records = await core.invoke('browser_extensions', { action: 'list', value: '' });
+    if (revision !== extensionRevision) return;
+    extensionRecords = records;
   } catch {
-    if (!retry) pinnedExtensionRetry = setTimeout(() => syncPinnedExtensions(true), 700);
+    if (!retry && revision === extensionRevision) pinnedExtensionRetry = setTimeout(() => syncPinnedExtensions(true), 700);
   }
   renderPinnedExtensions();
 }

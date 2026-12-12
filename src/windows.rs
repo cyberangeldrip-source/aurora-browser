@@ -425,13 +425,20 @@ unsafe fn attach_events(
     )?;
 
     let media_app = app.clone();
+    let media_revision = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     view.add_ContainsFullScreenElementChanged(
         &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
             if let Some(sender) = sender {
                 let mut fullscreen = BOOL::default();
                 sender.ContainsFullScreenElement(&mut fullscreen)?;
+                // Deferred callbacks can arrive out of order on rapid enter/exit.
+                use std::sync::atomic::Ordering::Relaxed;
+                let revision = media_revision.clone();
+                let current = revision.fetch_add(1, Relaxed) + 1;
                 browser::defer(&media_app, move |app| {
-                    browser::media_fullscreen(&app, id, fullscreen.as_bool())
+                    if revision.load(Relaxed) == current {
+                        browser::media_fullscreen(&app, id, fullscreen.as_bool())
+                    }
                 });
             }
             Ok(())

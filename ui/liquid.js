@@ -53,7 +53,7 @@ const liquidGlass = (() => {
     uniform vec4 blurBounds;
     uniform vec4 surface;
     uniform vec4 material;
-    uniform vec2 pointer;
+    uniform vec3 pointer;
     uniform float radius;
 
     ${glassProfile}
@@ -117,7 +117,8 @@ const liquidGlass = (() => {
         vec3 reflected = sampleScene(center + edge.xy * (3.0 + 8.0 * slope));
         float fresnel = 0.04 + 0.96 * pow(1.0 - bevel.z, 3.0);
         color = mix(color, reflected, fresnel * (0.34 - light * 0.13) * slope);
-        float interaction = exp(-length(center - pointer) / 105.0);
+        vec2 toPointer = (center - pointer.xy) / 108.0;
+        float interaction = exp(-dot(toPointer, toPointer)) * pointer.z;
         float brightness = 0.64 + 0.36 * luminance(reflected);
         color = lightGlassEdge(color, edge, interaction, brightness);
       }
@@ -156,6 +157,7 @@ const liquidGlass = (() => {
   let liveFrameAt = -Infinity;
   let livePending;
   let liveDecoding = false;
+  let generation = 0;
   let fallbackOnly = false;
   const sampleAge = 3500;
   const resize = new ResizeObserver(() => queueDraw());
@@ -172,7 +174,8 @@ const liquidGlass = (() => {
     const box = owner.getBoundingClientRect();
     const edge = Math.min(event.clientX - box.left, box.right - event.clientX,
       event.clientY - box.top, box.bottom - event.clientY);
-    const next = edge >= 0 && edge < 45 && owner.contains(event.target) ? [event.clientX, event.clientY] : null;
+    const next = edge >= 0 && edge < 92 && owner.contains(event.target)
+      ? [event.clientX, event.clientY, 1 - edge / 92] : null;
     if (!highlight && !next) return;
     highlight = next;
     queueDraw();
@@ -199,6 +202,17 @@ const liquidGlass = (() => {
     canvas.setAttribute('aria-hidden', 'true');
     const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power' });
     if (!gl) return null;
+    canvas.addEventListener('webglcontextlost', event => {
+      event.preventDefault();
+      if (renderer?.canvas !== canvas) return;
+      owner?.classList.remove('glass-ready');
+      canvas.remove();
+      renderer = null;
+      canvas.addEventListener('webglcontextrestored', () => {
+        renderer = undefined;
+        warm();
+      }, { once: true });
+    }, { once: true });
     canvas.addEventListener('webglcontextlost', () => {
       if (renderer?.canvas !== canvas) return;
       owner?.classList.remove('glass-ready');
@@ -391,7 +405,7 @@ const liquidGlass = (() => {
         gl.uniform4fv(uniforms.blurBounds, crop);
         gl.uniform4f(uniforms.surface, surface.left, surface.top - sample.top, surface.width, surface.height);
         gl.uniform4fv(uniforms.material, material);
-        gl.uniform2f(uniforms.pointer, highlight?.[0] ?? -10000, (highlight?.[1] ?? -10000) - sample.top);
+        gl.uniform3f(uniforms.pointer, highlight?.[0] ?? 0, (highlight?.[1] ?? 0) - sample.top, highlight?.[2] ?? 0);
         gl.uniform1f(uniforms.radius, radius);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         return true;
@@ -485,16 +499,16 @@ const liquidGlass = (() => {
   async function prepare(pageKey, readFrame, refresh = false) {
     if (!pageKey || !readFrame || renderer === null || request || (!refresh && fresh(pageKey))) return;
     warm();
-    const job = { key: pageKey };
+    const job = { key: pageKey, generation };
     request = job;
     lastCapture = performance.now();
     try {
       const sample = await readFrame();
-      if (!sample?.image || document.hidden) return;
+      if (!sample?.image || document.hidden || job.generation !== generation) return;
       const image = new Image();
       image.src = 'data:image/jpeg;base64,' + sample.image;
       await image.decode();
-      if ((owner && key !== pageKey) || document.hidden || liveFrameAt >= lastCapture) return;
+      if (job.generation !== generation || (owner && key !== pageKey) || document.hidden || liveFrameAt >= lastCapture) return;
       const decoded = { image, width: sample.width, height: sample.height, top: sample.top };
       cache = { key: pageKey, time: performance.now(), frame: decoded };
       if (owner && source && key === pageKey && !closing) {
@@ -512,13 +526,13 @@ const liquidGlass = (() => {
 
   function live(pageKey, packet) {
     if (key !== pageKey || !owner || !source || closing || fallbackOnly || document.hidden) return;
-    livePending = { pageKey, packet };
+    livePending = { pageKey, packet, generation };
     if (!liveDecoding) decodeLive();
   }
 
   async function decodeLive() {
     liveDecoding = true;
-    const { pageKey, packet } = livePending;
+    const { pageKey, packet, generation: started } = livePending;
     livePending = null;
     try {
       const bytes = packet instanceof ArrayBuffer ? packet : Uint8Array.from(packet).buffer;
@@ -528,7 +542,7 @@ const liquidGlass = (() => {
       const top = header.getFloat64(16, true);
       const image = await createImageBitmap(new Blob([new Uint8Array(bytes, 24)], { type: 'image/jpeg' }),
         { imageOrientation: 'flipY' });
-      if (key !== pageKey || !owner || !source || closing || fallbackOnly || document.hidden) {
+      if (generation !== started || key !== pageKey || !owner || !source || closing || fallbackOnly || document.hidden) {
         image.close();
         return;
       }
@@ -586,6 +600,7 @@ const liquidGlass = (() => {
     captureTimer = null;
     dirty = false;
     if (!owner) return;
+    generation++;
     resize.unobserve(owner);
     owner.classList.remove('glass-ready');
     const layer = owner.closest('#panel-overlay') ?? owner;
@@ -643,6 +658,9 @@ const liquidGlass = (() => {
     if (!surface) return hide();
     if (owner === surface && !closing) {
       if (key !== pageKey || Boolean(source) !== Boolean(readFrame)) {
+        generation++;
+        livePending = null;
+        fallbackOnly = false;
         owner.classList.remove('glass-ready');
         if (frame?.live) frame.image.close();
         liveFrameAt = -Infinity;
@@ -698,7 +716,7 @@ const liquidGlass = (() => {
     if (source) {
       warm();
       if (frame) paint();
-      else if (liveExpected || (request && request.key !== key)) {
+      else if (liveExpected || (request && (request.key !== key || request.generation !== generation))) {
         dirty = true;
         scheduleCapture(65);
       }

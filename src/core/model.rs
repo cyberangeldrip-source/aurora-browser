@@ -95,6 +95,12 @@ impl Default for Settings {
 impl Settings {
     /// Клампит значения в безопасные диапазоны (после чтения JSON-файла).
     pub fn sanitize(&mut self) {
+        let mut pinned = std::collections::HashSet::new();
+        self.pinned_extensions.retain(|id| {
+            id.len() == 32
+                && id.bytes().all(|byte| matches!(byte, b'a'..=b'p'))
+                && pinned.insert(id.clone())
+        });
         if !matches!(self.theme.as_str(), "light" | "dark" | "system") {
             self.theme = "dark".into();
         }
@@ -125,6 +131,23 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::Settings;
+
+    #[test]
+    fn pinned_extensions_keep_first_occurrence_in_user_order() {
+        let first = "b".repeat(32);
+        let second = "a".repeat(32);
+        let mut settings = Settings {
+            pinned_extensions: vec![
+                first.clone(),
+                "invalid".into(),
+                second.clone(),
+                first.clone(),
+            ],
+            ..Settings::default()
+        };
+        settings.sanitize();
+        assert_eq!(settings.pinned_extensions, [first, second]);
+    }
 
     #[test]
     fn glass_preserves_zero_density_and_one_pixel_blur() {

@@ -3,8 +3,9 @@ use std::rc::Rc;
 use tauri::{AppHandle, Manager};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    take_pwstr, DOMContentLoadedEventHandler, ExecuteScriptCompletedHandler,
-    NavigationStartingEventHandler, WebResourceRequestedEventHandler,
+    take_pwstr, CallDevToolsProtocolMethodCompletedHandler, DOMContentLoadedEventHandler,
+    DevToolsProtocolEventReceivedEventHandler, NavigationStartingEventHandler,
+    WebResourceRequestedEventHandler,
 };
 use windows::core::{w, Interface, HSTRING, PWSTR};
 
@@ -133,10 +134,97 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, id: u32) -> windows:
             view.AddWebResourceRequestedFilter(pattern, context)?;
         }
     }
+    let messages = cosmetic_app.clone();
+    let document_rules = Rc::new(RefCell::new(None));
+    let active_rules = document_rules.clone();
+    let mut last_update = None;
+    // Keep page cosmetics separate from Tauri's command IPC. The binding
+    // accepts only class/id batches and cannot supply arbitrary CSS.
+    let receiver = view.GetDevToolsProtocolEventReceiver(w!("Runtime.bindingCalled"))?;
+    receiver.add_DevToolsProtocolEventReceived(
+        &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |sender, args| {
+            let (Some(view), Some(args)) = (sender, args) else {
+                return Ok(());
+            };
+            let now = std::time::Instant::now();
+            if last_update.is_some_and(|last| now.duration_since(last).as_millis() < 60) {
+                return Ok(());
+            }
+            let mut raw = PWSTR::null();
+            args.ParameterObjectAsJson(&mut raw)?;
+            let json = take_pwstr(raw);
+            if json.len() > 131_072 {
+                return Ok(());
+            }
+            let Ok(binding) = serde_json::from_str::<Binding>(&json) else {
+                return Ok(());
+            };
+            if binding.name != "__auroraCosmetic" {
+                return Ok(());
+            }
+            last_update = Some(now);
+            let Ok((classes, ids)) =
+                serde_json::from_str::<(Vec<String>, Vec<String>)>(&binding.payload)
+            else {
+                return Ok(());
+            };
+            if classes.len() + ids.len() > 512 {
+                return Ok(());
+            }
+            view.Source(&mut raw)?;
+            let address = take_pwstr(raw);
+            let Some((url, site)) = page_site(&address) else {
+                return Ok(());
+            };
+            if !cosmetic_enabled(&messages, id, &site) {
+                return Ok(());
+            }
+            let rules = active_rules.borrow();
+            let Some((origin, exceptions)) = rules.as_ref() else {
+                return Ok(());
+            };
+            if &url.origin() != origin {
+                return Ok(());
+            }
+            let selectors = protection::dynamic_selectors(exceptions, &classes, &ids);
+            drop(rules);
+            if !selectors.is_empty() {
+                inject_selectors(&view, &address, &selectors, false)?;
+            }
+            Ok(())
+        })),
+        &mut token,
+    )?;
+    // WebView2 delivers bindingCalled only while Runtime events are enabled.
+    let ready = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+    view.CallDevToolsProtocolMethod(w!("Runtime.enable"), w!("{}"), &ready)?;
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+    view.CallDevToolsProtocolMethod(
+        w!("Runtime.addBinding"),
+        w!(r#"{"name":"__auroraCosmetic"}"#),
+        &done,
+    )?;
     view.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(
         &DOMContentLoadedEventHandler::create(Box::new(move |sender, _| {
-            if let Some(view) = sender {
-                apply_cosmetic(view, &cosmetic_app, id)?;
+            // Hold the event receiver for the lifetime of this WebView.
+            let _receiver = &receiver;
+            let Some(view) = sender else { return Ok(()) };
+            let mut raw = PWSTR::null();
+            document_rules.borrow_mut().take();
+            view.Source(&mut raw)?;
+            let address = take_pwstr(raw);
+            let Some((url, site)) = page_site(&address) else {
+                return Ok(());
+            };
+            if cosmetic_enabled(&cosmetic_app, id, &site) {
+                let rules = protection::cosmetic_rules(&address);
+                let observe = rules.exceptions.is_some();
+                *document_rules.borrow_mut() = rules
+                    .exceptions
+                    .map(|exceptions| (url.origin(), exceptions));
+                if observe || !rules.selectors.is_empty() {
+                    inject_selectors(&view, &address, &rules.selectors, observe)?;
+                }
             }
             Ok(())
         })),
@@ -145,61 +233,40 @@ pub unsafe fn attach(view: &ICoreWebView2, app: &AppHandle, id: u32) -> windows:
     Ok(())
 }
 
-unsafe fn apply_cosmetic(
-    view: ICoreWebView2,
-    app: &AppHandle,
-    id: u32,
+#[derive(serde::Deserialize)]
+struct Binding {
+    name: String,
+    payload: String,
+}
+
+unsafe fn inject_selectors(
+    view: &ICoreWebView2,
+    address: &str,
+    selectors: &[String],
+    observe: bool,
 ) -> windows::core::Result<()> {
-    let mut raw = PWSTR::null();
-    view.Source(&mut raw)?;
-    let address = take_pwstr(raw);
-    let Ok(url) = url::Url::parse(&address) else {
-        return Ok(());
+    let observer = if observe {
+        include_str!("../ui/cosmetic.js")
+    } else {
+        ""
     };
-    let Some(site) = protection::site_key(&url).map(str::to_owned) else {
-        return Ok(());
-    };
-    if !cosmetic_enabled(app, id, &site) {
-        return Ok(());
-    }
-    let app = app.clone();
-    let target_view = view.clone();
-    let callback = ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
-        if status.is_err() || !cosmetic_enabled(&app, id, &site) {
-            return Ok(());
-        }
-        let Ok((classes, ids)) = serde_json::from_str::<(Vec<String>, Vec<String>)>(&result) else {
-            return Ok(());
-        };
-        let selectors = protection::cosmetic_selectors(&address, &classes, &ids);
-        if selectors.is_empty() {
-            return Ok(());
-        }
-        let script = format!(
-            r#"(() => {{
-                if (location.href !== {}) return;
-                const styles = new CSSStyleSheet();
-                for (const selector of {}) {{
-                    try {{ styles.insertRule(selector + ' {{ display: none !important; }}'); }} catch {{}}
-                }}
-                document.adoptedStyleSheets = [...document.adoptedStyleSheets, styles];
-            }})()"#,
-            serde_json::json!(address),
-            serde_json::json!(selectors),
-        );
-        target_view.ExecuteScript(
-            &HSTRING::from(script),
-            None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
-        )
-    }));
-    view.ExecuteScript(w!(r#"(() => {
-        const classes = new Set(), ids = new Set(), elements = document.createTreeWalker(document, 1);
-        for (let i = 0, e; i < 5000 && (e = elements.nextNode()); i++) {
-            if (e.id && e.id.length < 200 && ids.size < 4096) ids.add(e.id);
-            for (const c of e.classList) if (c.length < 200 && classes.size < 4096) classes.add(c);
-        }
-        return [[...classes], [...ids]];
-    })()"#), &callback)
+    let script = format!(
+        r#"(() => {{
+            if (location.href.split('#')[0] !== {}) return;
+            const styles = new CSSStyleSheet();
+            for (const selector of {}) {{
+                try {{ styles.insertRule(selector + ' {{ display: none !important; }}', styles.cssRules.length); }} catch {{}}
+            }}
+            if (styles.cssRules.length) document.adoptedStyleSheets = [...document.adoptedStyleSheets, styles];
+            {observer}
+        }})()"#,
+        serde_json::json!(address.split('#').next().unwrap_or_default()),
+        serde_json::json!(selectors),
+    );
+    view.ExecuteScript(
+        &HSTRING::from(script),
+        None::<&ICoreWebView2ExecuteScriptCompletedHandler>,
+    )
 }
 
 fn cosmetic_enabled(app: &AppHandle, id: u32, site: &str) -> bool {
