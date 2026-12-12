@@ -424,7 +424,8 @@ const liquidGlass = (() => {
   }
 
   function warm() {
-    if (renderer !== undefined || warmTask) return;
+    if (renderer !== undefined || (warmTask && !opening)) return;
+    if (warmTask) cancelIdleCallback(warmTask);
     warmTask = requestIdleCallback(() => {
       warmTask = 0;
       try {
@@ -445,7 +446,7 @@ const liquidGlass = (() => {
         queueDraw();
         scheduleCapture();
       }
-    }, { timeout: 1250 });
+    }, { timeout: opening ? 16 : 1250 });
   }
 
   function paint() {
@@ -472,6 +473,9 @@ const liquidGlass = (() => {
 
   function queueDraw() {
     if (!owner || !frame || pendingDraw || closing) return;
+    // The first decoded image may arrive while the chrome WebView is being
+    // resized. Waiting for its next animation frame can miss the reveal.
+    if (opening?.layoutReady && renderer) return paint();
     pendingDraw = requestAnimationFrame(() => {
       pendingDraw = null;
       paint();
@@ -586,6 +590,7 @@ const liquidGlass = (() => {
   function reveal() {
     if (!opening?.layoutReady || (!owner.classList.contains('glass-ready') && !opening.expired)) return;
     fallbackOnly = !owner.classList.contains('glass-ready');
+    if (fallbackOnly) owner.dispatchEvent(new Event('glass-fallback', { bubbles: true }));
     const from = opening.from;
     resetOpening();
     enter(from);
@@ -674,7 +679,7 @@ const liquidGlass = (() => {
       return;
     }
     let from = surface.classList.contains('panel') ? closedPane : closed;
-    const reopening = owner === surface && closing && key === pageKey;
+    const reopening = owner === surface && closing && key === pageKey && !fallbackOnly;
     const sharedFrame = key === pageKey && source ? frame : null;
     if (reopening) {
       const style = getComputedStyle(surface);
@@ -695,13 +700,16 @@ const liquidGlass = (() => {
     if (ready && !reopening) {
       surface.setAttribute('data-glass-opening', '');
       const pending = opening = { surface, from, layoutReady: false, expired: !source || renderer === null };
-      pending.timer = setTimeout(() => {
-        pending.expired = true;
-        if (opening === pending) reveal();
-      }, 280);
       ready.then(() => {
         if (opening !== pending) return;
         pending.layoutReady = true;
+        // Only count time spent waiting for pixels once the overlay has bounds.
+        pending.timer = setTimeout(() => {
+          if (opening !== pending) return;
+          pending.expired = true;
+          paint();
+          reveal();
+        }, 280);
         paint();
         reveal();
       });
@@ -718,12 +726,17 @@ const liquidGlass = (() => {
       if (frame) paint();
       else if (liveExpected || (request && (request.key !== key || request.generation !== generation))) {
         dirty = true;
-        scheduleCapture(65);
+        scheduleCapture(24);
       }
       else prepare(key, source);
     }
     if (reopening || (!ready && !(surface instanceof HTMLDialogElement))) enter(from);
   }
 
-  return { show, replay, warm, prepare, setPage, pageMoved, live, animated, active: () => Boolean(owner), repaint: queueDraw };
+  function usingFallback(surface, pageKey) {
+    return owner === surface && key === pageKey && fallbackOnly && !closing;
+  }
+
+  return { show, replay, warm, prepare, setPage, pageMoved, live, animated, usingFallback,
+    active: () => Boolean(owner), repaint: queueDraw };
 })();

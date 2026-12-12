@@ -884,6 +884,10 @@ document.addEventListener('visibilitychange', () => {
     setLayer();
   }
 });
+document.addEventListener('glass-fallback', () => {
+  streamGlass(null);
+  watchGlassScroll(null);
+});
 const reloadFrame = $('reload-frame');
 let reloadTransition;
 let reloadTimer;
@@ -1021,7 +1025,8 @@ function setLayer() {
     const glassSurface = surface ?? (tabPreview.hidden ? null : tabPreview);
     const useSnapshot = Boolean(glassSurface) && (!dialog || dialog.hasAttribute('data-store-install'))
       && glassSurface.id !== 'page-problem-card' && !glassSurface.hasAttribute('data-private');
-    const liveKey = useSnapshot && read && glassSurface !== tabPreview && !document.hidden ? key : null;
+    const liveKey = useSnapshot && read && glassSurface !== tabPreview && !document.hidden
+      && !liquidGlass.usingFallback(glassSurface, key) ? key : null;
     streamGlass(liveKey);
     liquidGlass.show(glassSurface, key, useSnapshot ? read : null, useSnapshot ? layoutReady : null, Boolean(liveKey));
     watchGlassScroll(liveKey);
